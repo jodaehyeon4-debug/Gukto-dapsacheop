@@ -2046,6 +2046,1081 @@ K.define("icons", (K) => {
 });
 
 
+/* ==== shared/js/clock.js ==== */
+K.define("clock", function (K) {
+  "use strict";
+  var subs = [], raf = 0, last = 0, t = 0, paused = false;
+  function on() { return subs.length > 0 && !paused && !document.hidden; }
+  function kick() { if (!raf && on()) { last = 0; raf = requestAnimationFrame(tick); } }
+  function tick(ms) {
+    raf = 0;
+    if (!on()) return;
+    var dt = last ? Math.min(0.1, (ms - last) / 1000) : 0;
+    last = ms; t += dt;
+    subs.slice().forEach(function (s) {
+      s.acc += dt;
+      if (s.step && s.acc < s.step - 0.002) return;
+      var d = s.acc; s.acc = 0;
+      try { s.fn(t, d); } catch (e) { console.error("[clock]", e); s.off(); }
+    });
+    if (on()) raf = requestAnimationFrame(tick);
+  }
+  document.addEventListener("visibilitychange", kick);
+  return {
+    add: function (fn, o) {
+      var s = { fn: fn, step: o && o.fps ? 1 / o.fps : 0, acc: 0 };
+      s.off = function () { var i = subs.indexOf(s); if (i >= 0) subs.splice(i, 1); };
+      subs.push(s); kick();
+      return s.off;
+    },
+    time: function () { return t; },
+    pause: function (v) { paused = !!v; kick(); },
+  };
+});
+
+
+/* ==== app1/js/a1_grade.js ==== */
+window.__landGrade = { sat: 1.06, warm: [1.02, 1.015, 0.96] };
+
+
+/* ==== shared/js/ambient.js ==== */
+K.define("ambient", function (K) {
+  "use strict";
+  var HM = K.require("hexmath");
+  var SQ = Math.sqrt(3) / 2;
+  var SEA_Y = 0.24;
+
+  function s2l(c) { return Math.pow(c, 2.2); }
+  function L3(r, g, b) { return [s2l(r), s2l(g), s2l(b)]; }
+  function mix(a, b, t) { t = t < 0 ? 0 : t > 1 ? 1 : t; return [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t]; }
+  function clamp01(v) { return v < 0 ? 0 : v > 1 ? 1 : v; }
+  function sstep(a, b, x) { x = clamp01((x - a) / (b - a)); return x * x * (3 - 2 * x); }
+  function h1(n) { var x = Math.sin(n * 127.1 + 311.7) * 43758.5453; return x - Math.floor(x); }
+  function h2(x, y) { var v = Math.sin(x * 127.1 + y * 311.7) * 43758.5453; return v - Math.floor(v); }
+
+  var PAL = {
+    straw: [0.725, 0.665, 0.525], fresh: [0.67, 0.72, 0.40], deep: [0.47, 0.585, 0.305], gold: [0.87, 0.735, 0.35], gold2: [0.77, 0.635, 0.32], stub: [0.76, 0.63, 0.40],
+    paddy: [0.42, 0.62, 0.56], meadW: [0.65, 0.585, 0.45], mead: [0.555, 0.635, 0.355], meadA: [0.76, 0.66, 0.32],
+    ever: [0.19, 0.375, 0.265], leaf: [0.325, 0.50, 0.275], leafS: [0.54, 0.655, 0.35], bare: [0.47, 0.39, 0.31],
+    red: [0.69, 0.27, 0.17], orange: [0.81, 0.48, 0.21], yellow: [0.85, 0.68, 0.31], pink: [0.97, 0.71, 0.79], canola: [0.98, 0.85, 0.20], azalea: [0.87, 0.42, 0.62],
+    rock: [0.55, 0.54, 0.50], snow: [0.925, 0.93, 0.93], paper: [0.925, 0.875, 0.765], ink: [0.17, 0.14, 0.12],
+  };
+  var GRADE = window.__landGrade || { sat: 0.80, warm: [1.025, 1.0, 0.945] };   // 앱1은 a1_grade.js가 먼저 정함
+  var GRADE_GL = "vec3 grade(vec3 c){ float l = dot(c, vec3(0.2126, 0.7152, 0.0722)); return mix(vec3(l), c, " + GRADE.sat.toFixed(3) + ") * vec3(" + GRADE.warm.map(function (v) { return v.toFixed(3); }).join(",") + "); }\n";
+  function grade(c) { var l = 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]; return c.map(function (v, k) { return (l + (v - l) * GRADE.sat) * GRADE.warm[k]; }); }
+  function P(n) { var c = PAL[n]; return L3(c[0], c[1], c[2]); }
+  function G(n) { var c = P(n); return "vec3(" + c.map(function (v) { return v.toFixed(4); }).join(",") + ")"; }
+
+  function landColor(t, a, b) {
+    var snow = a[0], aut = a[1], bloom = a[2], wet = a[3], lush = b[0], ripe = b[1], hue = b[2], c;
+    var fol = mix(mix(P("bare"), P("leafS"), lush * 2), P("leaf"), lush * 2 - 1);
+    fol = mix(fol, mix(P("red"), P("yellow"), 0.42), aut * 0.85);
+    if (t === 2) {
+      c = mix(mix(P("straw"), P("fresh"), lush * 2), P("deep"), lush * 2 - 1);
+      c = mix(c, P("gold"), ripe * 0.82);
+      c = mix(c, P("paddy"), wet * 0.4);
+      c = mix(c, hue > 0.5 ? P("canola") : P("pink"), bloom * (hue > 0.5 ? 0.45 : 0.08));
+    } else if (t === 3) {
+      c = mix(mix(P("meadW"), P("mead"), lush), P("meadA"), aut * 0.7);
+      c = mix(c, fol, 0.35);
+      c = mix(c, hue > 0.5 ? P("canola") : P("pink"), bloom * 0.16);
+    } else if (t === 4) c = mix(mix(P("ever"), fol, 0.62), P("azalea"), bloom * (hue > 0.5 ? 0.05 : 0.16));
+    else c = mix(mix(P("ever"), fol, 0.5), P("rock"), 0.38);
+    return grade(mix(c, P("snow"), sstep(0.05, 0.95, snow) * (t >= 4 ? 0.8 : 0.93)));
+  }
+
+  var texCache = null;
+  function dataTex(THREE, arr, w, h, o) {
+    var t = new THREE.DataTexture(arr, w, h, THREE.RGBAFormat, (o && o.type) || THREE.UnsignedByteType);
+    t.wrapS = t.wrapT = o && o.repeat ? THREE.RepeatWrapping : THREE.ClampToEdgeWrapping;
+    if (o && o.near) { t.magFilter = t.minFilter = THREE.NearestFilter; t.generateMipmaps = false; }
+    else { t.magFilter = THREE.LinearFilter; t.minFilter = o && o.mip ? THREE.LinearMipmapLinearFilter : THREE.LinearFilter; t.generateMipmaps = !!(o && o.mip); }
+    if (o && o.aniso) t.anisotropy = o.aniso;
+    t.needsUpdate = true;
+    return t;
+  }
+  function tileNoise(n, seed, periods, amp) {   // 이어 붙는 값 잡음(여러 겹) → Float32 0..1
+    var out = new Float32Array(n * n), tot = 0;
+    periods.forEach(function (p, o) {
+      var w = Math.pow(amp, o), g = new Float32Array(p * p), i;
+      tot += w;
+      for (i = 0; i < p * p; i++) g[i] = h2(i % p + seed * 17.3 + o * 5.1, Math.floor(i / p) + seed * 3.7);
+      for (var y = 0; y < n; y++) {
+        var fy = y / n * p, y0 = Math.floor(fy), ty = fy - y0, y1 = (y0 + 1) % p; ty = ty * ty * (3 - 2 * ty);
+        for (var x = 0; x < n; x++) {
+          var fx = x / n * p, x0 = Math.floor(fx), tx = fx - x0, x1 = (x0 + 1) % p; tx = tx * tx * (3 - 2 * tx);
+          var a = g[y0 * p + x0], b = g[y0 * p + x1], c = g[y1 * p + x0], d = g[y1 * p + x1];
+          out[y * n + x] += w * (a + (b - a) * tx + (c - a) * ty + (a - b - c + d) * tx * ty);
+        }
+      }
+    });
+    for (var k = 0; k < out.length; k++) { var v = out[k] / tot; v = (v - 0.5) * 1.9 + 0.5; out[k] = v < 0 ? 0 : v > 1 ? 1 : v; }
+    return out;
+  }
+  function voro(n, m, seed, jit) {   // 이어 붙는 보로노이 → {f1, f2, id, dx, dz}(칸 크기 1 기준)
+    var px = new Float32Array(m * m), py = new Float32Array(m * m), i;
+    for (i = 0; i < m * m; i++) { px[i] = 0.5 + (h2(i + seed, seed * 1.7) - 0.5) * jit; py[i] = 0.5 + (h2(seed * 2.3, i + seed * 5) - 0.5) * jit; }
+    var N = n * n, F1 = new Float32Array(N), F2 = new Float32Array(N), ID = new Int32Array(N), DX = new Float32Array(N), DY = new Float32Array(N);
+    for (var y = 0; y < n; y++) for (var x = 0; x < n; x++) {
+      var fx = x / n * m, fy = y / n * m, cx = Math.floor(fx), cy = Math.floor(fy), d1 = 9, d2 = 9, id = 0, ex = 0, ey = 0;
+      for (var j = -1; j <= 1; j++) for (var q = -1; q <= 1; q++) {
+        var gx = (cx + q + m) % m, gy = (cy + j + m) % m, k = gy * m + gx;
+        var ax = cx + q + px[k] - fx, ay = cy + j + py[k] - fy, d = ax * ax + ay * ay;
+        if (d < d1) { d2 = d1; d1 = d; id = k; ex = ax; ey = ay; } else if (d < d2) d2 = d;
+      }
+      var o = y * n + x;
+      F1[o] = Math.sqrt(d1); F2[o] = Math.sqrt(d2); ID[o] = id; DX[o] = ex; DY[o] = ey;
+    }
+    return { f1: F1, f2: F2, id: ID, dx: DX, dy: DY };
+  }
+  function sharedTextures(THREE) {
+    if (texCache) return texCache;
+    var i, n = 512, A, B, V, F, out, o;
+    A = tileNoise(n, 1, [4, 8, 16, 32, 64], 0.55); B = tileNoise(n, 2, [5, 10, 20, 40, 80], 0.55); F = tileNoise(n, 3, [48, 96, 192], 0.7);
+    V = voro(n, 14, 11, 0.85);
+    out = new Uint8Array(n * n * 4);
+    for (i = 0; i < n * n; i++) { out[i * 4] = A[i] * 255; out[i * 4 + 1] = B[i] * 255; out[i * 4 + 2] = clamp01((V.f2[i] - V.f1[i]) * 2.2) * 255; out[i * 4 + 3] = F[i] * 255; }
+    var noise = dataTex(THREE, out, n, n, { repeat: true, mip: true, aniso: 4 });
+    V = voro(n, 34, 5, 0.75);
+    out = new Uint8Array(n * n * 4);
+    for (i = 0; i < n * n; i++) {
+      var r = V.f1[i], dome = Math.max(0, 1 - r * r * 2.1), li = 0.5 + (V.dx[i] * 0.62 + V.dy[i] * 0.5) * 0.95, edge = sstep(0, 0.16, V.f2[i] - r);
+      out[i * 4] = dome * 255; out[i * 4 + 1] = h1(V.id[i] + 0.37) * 255; out[i * 4 + 2] = clamp01(li * (0.55 + 0.45 * edge) + dome * 0.12) * 255; out[i * 4 + 3] = h1(V.id[i] * 3.1 + 9.7) * 255;
+    }
+    var crown = dataTex(THREE, out, n, n, { repeat: true, mip: true, aniso: 4 });
+    n = 1024;
+    var W = 8, m = 6;
+    V = voro(n, m, 23, 0.8);
+    out = new Uint8Array(n * n * 4);
+    for (var y = 0; y < n; y++) for (var x = 0; x < n; x++) {
+      o = y * n + x;
+      var id = V.id[o], cs = W / m, ax = -V.dx[o] * cs, ay = -V.dy[o] * cs;      // 구역 가운데에서의 자리(월드)
+      var ang = (Math.floor(h1(id + 2.2) * 6) / 6) * Math.PI, ca = Math.cos(ang), sa = Math.sin(ang), u = ax * ca + ay * sa, v = -ax * sa + ay * ca;
+      var rh = 0.13 + h1(id + 4.4) * 0.07, rv = v / rh, row = Math.floor(rv), cw = 0.2 + h2(row, id) * 0.17, cu = (u + h2(id, row * 1.7) * 0.3) / cw, col = Math.floor(cu);
+      var ev = Math.min(rv - row, 1 - rv + row) * rh, eu = Math.min(cu - col, 1 - cu + col) * cw, dist = (V.f2[o] - V.f1[o]) * cs * 0.55;
+      var line = 1 - sstep(0.004, 0.016, Math.min(ev, eu)), road = 1 - sstep(0.012, 0.034, dist);
+      out[o * 4] = h2(row * 3.1 + id * 7.7, col * 5.3 + 1.1) * 255;
+      out[o * 4 + 1] = Math.max(line * 0.72, road) * 255;
+      out[o * 4 + 2] = (0.5 + 0.5 * Math.sin(v * Math.PI * 2 * 26)) * 255;
+      out[o * 4 + 3] = h2(col * 1.3 + id * 2.9, row * 8.1 + 4.4) * 255;
+    }
+    var field = dataTex(THREE, out, n, n, { repeat: true, mip: true, aniso: 4 });
+    texCache = { noise: noise, crown: crown, field: field, glyph: glyphTexture(THREE), wave: waveTexture(THREE) };
+    return texCache;
+  }
+
+  function rngOf(s) { return K.require("rng").mulberry32(s); }
+  function brush(g, pts, w0, w1, a, rnd) {   // 굵기가 변하는 붓 선(마른 붓 결 포함)
+    for (var i = 0; i < pts.length - 1; i++) {
+      var p = pts[i], q = pts[i + 1], n = Math.max(2, Math.ceil(Math.hypot(q[0] - p[0], q[1] - p[1]) / 1.6));
+      for (var k = 0; k < n; k++) {
+        var t = (i + k / n) / (pts.length - 1), f = k / n, w = (w0 + (w1 - w0) * t) * (0.55 + 0.75 * Math.sin(Math.min(1, t * 1.15 + 0.12) * Math.PI)) * (0.85 + rnd() * 0.3);
+        g.globalAlpha = a * (0.7 + rnd() * 0.3);
+        g.beginPath(); g.arc(p[0] + (q[0] - p[0]) * f + (rnd() - 0.5) * 0.7, p[1] + (q[1] - p[1]) * f + (rnd() - 0.5) * 0.7, Math.max(0.5, w / 2), 0, 6.3); g.fill();
+      }
+    }
+    g.globalAlpha = 1;
+  }
+  function curve(pts, n) {   // 부드럽게 잇기(캣멀롬)
+    var out = [];
+    for (var i = 0; i < pts.length - 1; i++) {
+      var a = pts[Math.max(0, i - 1)], b = pts[i], c = pts[i + 1], d = pts[Math.min(pts.length - 1, i + 2)];
+      for (var k = 0; k < n; k++) {
+        var t = k / n, t2 = t * t, t3 = t2 * t;
+        out.push([0, 1].map(function (j) { return 0.5 * (2 * b[j] + (c[j] - a[j]) * t + (2 * a[j] - 5 * b[j] + 4 * c[j] - d[j]) * t2 + (3 * b[j] - a[j] - 3 * c[j] + d[j]) * t3); }));
+      }
+    }
+    out.push(pts[pts.length - 1]);
+    return out;
+  }
+  function glyphTexture(THREE) {
+    var S = 256, cv = document.createElement("canvas"); cv.width = cv.height = S * 4;
+    var g = cv.getContext("2d"), ink = "rgb(52,43,36)", paper = "rgb(236,224,197)";
+    function mountain(ix, seed, tall) {
+      var r = rngOf(seed), ox = (ix % 4) * S, oy = Math.floor(ix / 4) * S, base = S * 0.86;
+      g.save(); g.translate(ox, oy); g.beginPath(); g.rect(2, 2, S - 4, S - 4); g.clip();
+      var n = tall ? 3 : 2, peaks = [];
+      for (var i = 0; i < n; i++) peaks.push({ x: S * (0.5 + (i === 0 ? 0 : i === 1 ? -0.21 : 0.22) + (r() - 0.5) * 0.05), h: S * (tall ? (i ? 0.36 + r() * 0.1 : 0.66 + r() * 0.08) : (i ? 0.2 + r() * 0.06 : 0.38 + r() * 0.08)), w: S * (tall ? 0.21 + r() * 0.03 : 0.23 + r() * 0.03) });
+      peaks.slice(1).concat([peaks[0]]).forEach(function (p, pi) {
+        var top = base - p.h, L = curve([[p.x - p.w * 1.25, base], [p.x - p.w * 0.78, base - p.h * 0.3], [p.x - p.w * 0.42, base - p.h * 0.68], [p.x - p.w * 0.1, top + 4], [p.x, top]], 9);
+        var R = curve([[p.x, top], [p.x + p.w * 0.16, top + p.h * 0.1], [p.x + p.w * 0.4, base - p.h * 0.62], [p.x + p.w * 0.82, base - p.h * 0.26], [p.x + p.w * 1.3, base]], 9);
+        var gr = g.createLinearGradient(0, top, 0, base); gr.addColorStop(0, paper); gr.addColorStop(0.72, paper); gr.addColorStop(1, "rgba(236,224,197,0)");
+        g.fillStyle = gr; g.beginPath(); L.concat(R).forEach(function (q, k) { g[k ? "lineTo" : "moveTo"](q[0], q[1]); }); g.fill();
+        gr = g.createLinearGradient(0, top, 0, base); gr.addColorStop(0, "rgba(72,104,98,0.80)"); gr.addColorStop(0.55, "rgba(98,128,114,0.46)"); gr.addColorStop(1, "rgba(120,140,122,0)");
+        g.fillStyle = gr; g.beginPath(); g.moveTo(p.x, top); R.forEach(function (q) { g.lineTo(q[0], q[1]); }); g.lineTo(p.x + p.w * 0.1, base); g.lineTo(p.x - p.w * 0.12, base - p.h * 0.5); g.fill();
+        g.fillStyle = ink;
+        brush(g, L, 3.2, 6.5, 0.9, r); brush(g, R, 7.5, 2.4, 0.95, r);
+        for (var k = 0; k < (tall ? 7 : 4); k++) {
+          var f = 0.18 + k * 0.1 + r() * 0.04, sx = p.x + p.w * (0.05 + f * 0.62), sy = top + p.h * f;
+          brush(g, [[sx, sy], [sx - p.w * 0.07, sy + p.h * 0.1], [sx + p.w * 0.05, sy + p.h * (0.2 + r() * 0.08)]], 3.4, 1, 0.5, r);
+          if (k % 2 === 0) brush(g, [[p.x - p.w * (f * 0.55), sy + p.h * 0.05], [p.x - p.w * (f * 0.6 + 0.06), sy + p.h * 0.17]], 2.6, 0.8, 0.38, r);
+        }
+        for (k = 0; k < 7; k++) { var tx = p.x + (r() - 0.5) * p.w * 1.3, ty = base - p.h * (0.12 + r() * 0.3); g.globalAlpha = 0.55; g.beginPath(); g.ellipse(tx, ty, 3.6 + r() * 2, 2.1, 0, 0, 6.3); g.fill(); }
+        g.globalAlpha = 1;
+      });
+      g.restore();
+    }
+    for (var i = 0; i < 4; i++) mountain(i, 31 + i * 7, true);
+    for (i = 4; i < 8; i++) mountain(i, 77 + i * 5, false);
+    function cell(ix, fn) { var r = rngOf(ix * 91 + 3); g.save(); g.translate((ix % 4) * S, Math.floor(ix / 4) * S); g.fillStyle = ink; fn(r); g.restore(); }
+    [8, 9].forEach(function (ix) {
+      cell(ix, function (r) {
+        brush(g, curve([[60, 190], [96, 150], [136, 146], [176, 188]], 10), 3, 5, 0.75, r);
+        brush(g, curve([[128, 172], [160, 150], [196, 160], [214, 192]], 10), 2.4, 4, 0.6, r);
+        for (var k = 0; k < 6; k++) { g.globalAlpha = 0.5; g.beginPath(); g.ellipse(80 + r() * 110, 168 + r() * 22, 3.4, 2, 0, 0, 6.3); g.fill(); }
+        g.globalAlpha = 1;
+      });
+    });
+    cell(10, function (r) {
+      g.fillStyle = "rgba(196,142,78,0.75)"; g.beginPath(); g.moveTo(122, 52); g.quadraticCurveTo(176, 92, 172, 158); g.lineTo(120, 160); g.fill();
+      g.fillStyle = ink;
+      brush(g, curve([[58, 168], [92, 196], [160, 198], [204, 162]], 12), 5, 6, 0.95, r); brush(g, [[58, 168], [204, 162]], 3, 3, 0.8, r);
+      brush(g, [[119, 40], [119, 168]], 4, 4, 0.95, r); brush(g, curve([[121, 50], [174, 92], [172, 158]], 12), 3, 4, 0.9, r);
+      [74, 100, 128].forEach(function (y) { brush(g, [[121, y], [160 + (y - 74) * 0.2, y + 6]], 2, 1.4, 0.6, r); });
+      brush(g, curve([[30, 212], [62, 204], [94, 214], [126, 205]], 8), 2.4, 2, 0.6, r); brush(g, curve([[132, 218], [166, 208], [198, 218], [230, 209]], 8), 2.4, 2, 0.6, r);
+    });
+    cell(11, function (r) {
+      g.fillStyle = "rgba(92,118,124,0.45)"; g.beginPath(); g.moveTo(46, 176); g.quadraticCurveTo(70, 112, 142, 122); g.quadraticCurveTo(190, 132, 214, 104); g.quadraticCurveTo(206, 168, 150, 182); g.fill();
+      g.fillStyle = ink;
+      brush(g, curve([[44, 178], [66, 130], [122, 116], [172, 134], [204, 112]], 12), 4, 6, 0.95, r); brush(g, curve([[204, 112], [196, 92], [184, 86]], 8), 5, 2, 0.9, r); brush(g, curve([[204, 112], [222, 98], [234, 98]], 8), 5, 2, 0.9, r);
+      brush(g, curve([[44, 178], [100, 190], [160, 180], [200, 128]], 12), 3, 3, 0.7, r);
+      g.beginPath(); g.arc(76, 158, 3.4, 0, 6.3); g.fill();
+      brush(g, curve([[92, 112], [88, 84], [72, 74]], 8), 3, 1.4, 0.7, r); brush(g, curve([[94, 112], [102, 84], [118, 78]], 8), 3, 1.4, 0.7, r);
+      brush(g, curve([[24, 200], [70, 194], [118, 204], [170, 194], [226, 202]], 8), 2.4, 2, 0.6, r);
+    });
+    [12, 13, 14, 15].forEach(function (ix) {
+      cell(ix, function (r) {
+        var P1 = [], n = 9;
+        for (var k = 0; k <= n; k++) P1.push([10 + k * 236 / n, 150 + Math.sin(k * 0.9 + ix) * 9 + (r() - 0.5) * 7]);
+        var C1 = curve(P1, 6);
+        brush(g, C1, 9, 10, 0.9, r);
+        for (k = 0; k < 11; k++) {
+          var q = C1[Math.floor((k + 0.5) / 11 * (C1.length - 1))], w = 11 + r() * 8, h = (26 + r() * 40) * (0.7 + 0.5 * Math.sin((k + 0.5) / 11 * Math.PI));
+          g.globalAlpha = 0.92; g.beginPath(); g.moveTo(q[0] - w, q[1] + 2); g.quadraticCurveTo(q[0] - w * 0.2, q[1] - h * 0.4, q[0] + (r() - 0.5) * 6, q[1] - h); g.quadraticCurveTo(q[0] + w * 0.35, q[1] - h * 0.35, q[0] + w, q[1] + 2); g.fill();
+        }
+        g.globalAlpha = 1;
+      });
+    });
+    var t = new THREE.CanvasTexture(cv);
+    t.anisotropy = 4;
+    return t;
+  }
+  function waveTexture(THREE) {   // 옛 지도 바다: 겹 물결 붓선(이어 붙음, 6칸 × 6칸)
+    var S = 1024, cv = document.createElement("canvas"); cv.width = cv.height = S;
+    var g = cv.getContext("2d"), r = rngOf(515);
+    g.fillStyle = "#000"; g.fillRect(0, 0, S, S); g.fillStyle = "#fff";
+    for (var row = 0; row < 12; row++) for (var c = 0; c < 7; c++) {
+      if (r() < 0.3) continue;
+      var x = (c + (row % 2) * 0.5 + (r() - 0.5) * 0.35) * S / 7, y = (row + 0.5 + (r() - 0.5) * 0.3) * S / 12, w = 34 + r() * 22;
+      [0, 1, 2].forEach(function (k) {
+        var ww = w * (1 - k * 0.24), yy = y + k * 9;
+        [-S, 0, S].forEach(function (dx) {
+          if (x + dx < -90 || x + dx > S + 90) return;
+          brush(g, curve([[x + dx - ww, yy + 3], [x + dx - ww * 0.5, yy - 8], [x + dx, yy + 2], [x + dx + ww * 0.5, yy - 7], [x + dx + ww, yy + 4]], 7), 1.6, 3.2, 0.85 - k * 0.16, r);
+        });
+      });
+    }
+    var t = new THREE.CanvasTexture(cv);
+    t.wrapS = t.wrapT = THREE.RepeatWrapping; t.anisotropy = 4;
+    return t;
+  }
+
+  var NOISE_GL = "float nz1(vec2 p){ return texture2D(tNoise, p).r; }\n";
+  var CELL_GL = [
+    "uniform sampler2D tLand; uniform sampler2D tSa0; uniform sampler2D tSb0; uniform sampler2D tSa1; uniform sampler2D tSb1; uniform sampler2D tX; uniform sampler2D tWx;",
+    "uniform vec2 uGrid; uniform float uSeaT; uniform float uWxK;",
+    "vec2 cellUV(vec2 c){ float r = floor(c.y / 0.8660254 + 0.5); float q = floor(c.x - 0.5 * mod(r, 2.0) + 0.5); return (vec2(q, r) + 0.5) / uGrid; }",
+    "float seaMix(vec4 x, float n){ return smoothstep(0.0, 0.28, uSeaT * 1.56 - x.r - n * 0.28); }",
+  ].join("\n") + "\n";
+  var RELIEF_GL = "float rdg(vec2 p){ vec4 n = texture2D(tNoise, vec2(p.x * 0.050 + p.y * 0.018, p.y * 0.041 - p.x * 0.012)); return 1.0 - abs(2.0 * (n.r * 0.7 + n.g * 0.3) - 1.0); }\nfloat relief(vec2 p){ float a = rdg(p); return clamp((a - rdg(p + vec2(-0.55, -0.42))) * 2.1 + (a - 0.72) * 0.35, -1.0, 1.0); }\n";
+  var SEASON_VS = "uniform sampler2D tNoise;\n" + CELL_GL + RELIEF_GL + [
+    "void seasonAt(vec2 c, out vec4 A, out vec4 B, out vec4 X, out vec4 LD, out vec4 W){ vec2 u = cellUV(c); X = texture2D(tX, u); float m = seaMix(X, 0.5);",
+    "  A = mix(texture2D(tSa0, u), texture2D(tSa1, u), m); B = mix(texture2D(tSb0, u), texture2D(tSb1, u), m); LD = texture2D(tLand, u); W = texture2D(tWx, u) * uWxK; }",
+  ].join("\n") + "\n";
+
+  var cellVertHead = "varying vec2 vCtr; varying float vYw; varying float vCH;\n";
+  var cellVert = " vCtr = (instanceMatrix * vec4(0.0, 0.0, 0.0, 1.0)).xz; vYw = transformed.y; vCH = aH;\n";
+  var cellHead = [
+    "varying vec2 vCtr; varying float vYw; varying float vCH;",
+    "uniform float uFlat; uniform sampler2D tTint; uniform sampler2D tNoise; uniform sampler2D tField; uniform sampler2D tCrown; uniform sampler2D tRiver;",
+    "uniform vec4 uRivRect; uniform float uT; uniform float uShade; uniform float uFlood; uniform float uNear;",
+    CELL_GL, NOISE_GL, RELIEF_GL, GRADE_GL,
+    "vec2 hexDir(float k){ return vec2(cos(k * 1.0471976), sin(k * 1.0471976)); }",
+    "float crs(vec2 a, vec2 b){ return a.x * b.y - a.y * b.x; }",
+    "vec4 gSnow; float gLum;",
+    "vec3 liveLand(vec2 p, vec2 l, vec2 ctr, float top){",
+    "  float ang = atan(l.y, l.x), k = floor(ang / 1.0471976 + 0.5);",
+    "  vec2 d1 = hexDir(k); float sg = crs(d1, l) >= 0.0 ? 1.0 : -1.0; vec2 d2 = hexDir(k + sg);",
+    "  float dn = crs(d1, d2), b1 = clamp(crs(l, d2) / dn, 0.0, 1.0), b2 = clamp(crs(d1, l) / dn, 0.0, 1.0), b0 = max(0.0, 1.0 - b1 - b2);",
+    "  vec4 nz = texture2D(tNoise, p * 0.075), nf = texture2D(tNoise, p * 0.47 + 0.3) * 0.5 + texture2D(tNoise, vec2(p.x * 0.171 - p.y * 0.107, p.x * 0.107 + p.y * 0.171)) * 0.5;",
+    "  nf = clamp((nf - 0.5) * 1.35 + 0.5, 0.0, 1.0);",
+    "  vec2 c1 = ctr + d1, c2 = ctr + d2;",
+    "  vec2 u0 = cellUV(ctr), u1 = cellUV(c1), u2 = cellUV(c2);",
+    "  vec4 L0 = texture2D(tLand, u0), L1 = texture2D(tLand, u1), L2 = texture2D(tLand, u2);",
+    "  float w0 = b0 * b0 * (0.4 + nz1(ctr * 0.37 + p * 0.31)), w1 = b1 * b1 * (0.4 + nz1(c1 * 0.37 + p * 0.31)), w2 = b2 * b2 * (0.4 + nz1(c2 * 0.37 + p * 0.31));",
+    "  w1 *= step(1.5, L1.r) * step(L1.r, 5.5) * step(0.02, L1.b); w2 *= step(1.5, L2.r) * step(L2.r, 5.5) * step(0.02, L2.b);",
+    "  float sw = w0 + w1 + w2 + 1e-5; w0 = (w0 + 1e-5) / sw; w1 /= sw; w2 /= sw;",
+    "  vec4 X0 = texture2D(tX, u0); float fm = w0 * X0.g + w1 * texture2D(tX, u1).g + w2 * texture2D(tX, u2).g;",
+    "  float m0 = seaMix(X0, nf.r);",
+    "  vec4 A = w0 * mix(texture2D(tSa0, u0), texture2D(tSa1, u0), m0) + w1 * mix(texture2D(tSa0, u1), texture2D(tSa1, u1), m0) + w2 * mix(texture2D(tSa0, u2), texture2D(tSa1, u2), m0);",
+    "  vec4 B = w0 * mix(texture2D(tSb0, u0), texture2D(tSb1, u0), m0) + w1 * mix(texture2D(tSb0, u1), texture2D(tSb1, u1), m0) + w2 * mix(texture2D(tSb0, u2), texture2D(tSb1, u2), m0);",
+    "  vec4 Wx = (w0 * texture2D(tWx, u0) + w1 * texture2D(tWx, u1) + w2 * texture2D(tWx, u2)) * uWxK;",
+    "  vec4 q0 = 1.0 - min(abs(vec4(2.0, 3.0, 4.0, 5.0) - L0.r), 1.0), q1 = 1.0 - min(abs(vec4(2.0, 3.0, 4.0, 5.0) - L1.r), 1.0), q2 = 1.0 - min(abs(vec4(2.0, 3.0, 4.0, 5.0) - L2.r), 1.0);",
+    "  vec4 T = q0 * w0 + q1 * w1 + q2 * w2;",
+    "  float snow = A.r, aut = A.g, bloom = A.b, wet = A.a, lush = B.r, ripe = B.g, hue = B.b;",
+    "  lush *= 1.0 - Wx.r * 0.75; wet *= 1.0 - Wx.r;",
+    "  vec4 fd = texture2D(tField, p / 8.0), cr = texture2D(tCrown, p / 4.0);",
+    "  vec3 pl = mix(mix(" + G("straw") + ", " + G("fresh") + ", clamp(lush * 2.0, 0.0, 1.0)), " + G("deep") + ", clamp(lush * 2.0 - 1.0, 0.0, 1.0));",
+    "  vec3 grs = pl * (0.84 + 0.24 * nf.r) * (0.95 + 0.10 * nz.a); grs = mix(grs, " + G("meadA") + " * (0.85 + 0.3 * nf.g), aut * 0.45); float fk = smoothstep(0.0, 0.16, fm * 1.12 - 0.10 - 0.72 * (nz.r * 0.6 + nf.g * 0.4));",
+    "  pl *= 0.76 + 0.44 * fd.r; pl = mix(pl, pl * vec3(0.72, 1.02, 0.80), step(0.72, fract(fd.a * 3.7)) * 0.7); pl = mix(pl, pl * vec3(1.18, 1.03, 0.72), fd.a * 0.6);",
+    "  float rp = ripe * mix(0.35, 1.0, smoothstep(0.0, 0.25, ripe * 1.05 - fd.a * 0.62 - nz.r * 0.35));",
+    "  pl = mix(pl, mix(" + G("gold") + ", " + G("gold2") + ", fd.r) * (0.74 + 0.34 * fd.a) * (0.88 + 0.20 * fd.b * uNear), rp);",
+    "  pl = mix(pl, " + G("stub") + " * (0.85 + 0.3 * fd.b), rp * step(0.78, fd.r) * 0.85);",
+    "  pl *= 1.0 - (0.10 + 0.10 * (1.0 - lush)) * (fd.b - 0.5) * uNear;",
+    "  float pw = step(fd.r, wet * 0.46) * step(0.02, wet);",
+    "  vec3 pwc = mix(" + G("paddy") + ", vec3(0.46, 0.66, 0.72), 0.15 + 0.6 * nz1(p * 0.21 + uT * 0.012)); pwc = mix(pwc, " + G("deep") + ", 0.18 + step(0.55, fd.b) * 0.5 * uNear);",
+    "  pl = mix(pl, pwc, pw * 0.85);",
+    "  pl = mix(pl, " + G("canola") + " * (0.85 + 0.25 * fd.b), step(1.0 - bloom * 0.62, fd.a) * step(0.5, hue));",
+    "  pl = mix(pl, mix(pl * 0.62, vec3(0.50, 0.40, 0.24), 0.45), fd.g * 0.55); pl = mix(grs, pl, max(fk, step(0.5, hue) * bloom));",
+    "  float ev = step(cr.a, 0.36);",
+    "  vec3 fol = mix(mix(" + G("bare") + ", " + G("leafS") + ", clamp(lush * 2.0, 0.0, 1.0)), " + G("leaf") + ", clamp(lush * 2.0 - 1.0, 0.0, 1.0));",
+    "  float hq = cr.g * 0.45 + nz1(p * 0.19 + 0.4) * 0.62; vec3 au = hq < 0.46 ? " + G("red") + " : (hq < 0.66 ? " + G("orange") + " : " + G("yellow") + ");",
+    "  float tn = smoothstep(-0.12, 0.12, aut * 1.12 - fract(cr.a * 7.3 + nf.g * 0.4));",
+    "  fol = mix(fol, au, tn); fol = mix(fol, " + G("ever") + ", ev);",
+    "  float bl = step(1.0 - bloom * mix(0.36, 0.10, hue), fract(cr.a * 5.7)) ;",
+    "  fol = mix(fol, mix(" + G("azalea") + ", " + G("pink") + ", step(0.45, cr.g)), bl * (1.0 - ev) );",
+    "  float cl = mix(0.52, 1.32, cr.b) * (0.82 + 0.30 * cr.r);",
+    "  vec3 fo = fol * cl;",
+    "  vec3 md = mix(mix(" + G("meadW") + ", " + G("mead") + ", lush), " + G("meadA") + ", aut * 0.75) * (0.82 + 0.34 * nf.r) * (0.94 + 0.12 * nz.a);",
+    "  md = mix(md, " + G("canola") + ", smoothstep(0.62, 0.7, nf.g) * bloom * step(0.5, hue) * 0.9);",
+    "  float hm = smoothstep(0.50, 0.60, nf.g * 0.75 + nz.r * 0.30);",
+    "  vec3 hi = mix(md, fo, hm);",
+    "  float rk = texture2D(tNoise, p * 0.9).g; vec3 ro = " + G("rock") + " * (0.55 + 0.85 * rk);",
+    "  vec3 hg = mix(fo, ro, smoothstep(0.46, 0.62, nf.r * 0.7 + rk * 0.3));",
+    "  vec3 c = pl * T.x + hi * T.y + fo * T.z + hg * T.w;",
+    "  if (Wx.r > 0.01) { float ck = texture2D(tNoise, p * 0.155).b; float ck2 = texture2D(tNoise, p * 0.47 + 0.2).b; vec3 dr = vec3(0.56, 0.38, 0.21) * (0.8 + 0.35 * nf.r); float cw = fwidth(p.x) * 1.4;",
+    "    dr = mix(vec3(0.16, 0.09, 0.05), dr, smoothstep(0.07 + cw * 0.5, 0.17 + cw, ck)); dr *= 0.62 + 0.38 * smoothstep(0.05, 0.22 + cw, ck2); c = mix(c, dr, Wx.r * (T.x + T.y * 0.6) * 0.95); }",
+    "  float sn = snow * 1.28 - (0.10 + 0.62 * nf.r + 0.22 * nz.g);",
+    "  float cov = smoothstep(-0.05, 0.36, sn);",
+    "  float tree = clamp(T.z + T.w * 0.6 + T.y * hm, 0.0, 1.0);",
+    "  float cov2 = cov * mix(1.0, smoothstep(0.30, 0.62, cr.b + snow * 0.18), tree * 0.85);",
+    "  vec3 sc = " + G("snow") + " * mix(vec3(0.66, 0.71, 0.79), vec3(0.93, 0.925, 0.905), clamp(0.25 + nf.r * 0.9 + sn * 0.3, 0.0, 1.0));",
+    "  sc *= mix(1.0, 0.42 + 0.42 * cr.b, tree); sc = mix(sc, sc * 0.80, fd.g * fk * T.x * (1.0 - smoothstep(0.5, 1.1, snow)));",
+    "  c = mix(c, sc, cov2); c *= 1.0 + 0.42 * relief(p) * (T.z + T.w); gSnow = vec4(cov2 * w0 + cov2 * (1.0 - w0), 0.0, 0.0, 0.0);",
+    "  if (Wx.g > 0.01) { float bn = smoothstep(0.30, 0.62, nf.g * 0.7 + nz.r * 0.5) * Wx.g; c = mix(c, vec3(0.022, 0.016, 0.013) * (0.6 + cr.b), bn * 0.86);",
+    "    float em = smoothstep(0.10, 0.0, abs(nf.g * 0.7 + nz.r * 0.5 - 0.44)) * Wx.g; c = mix(c, vec3(1.6, 0.36, 0.04), em * (0.45 + 0.4 * sin(uT * 3.0 + nf.r * 30.0)) * step(0.35, cr.g)); }",
+    "  vec4 rv = texture2D(tRiver, (p - uRivRect.xy) / uRivRect.zw);",
+    "  float wd = rv.a * (1.0 + 0.55 * Wx.b) * step(1.5, L0.r);",
+    "  if (rv.a > 0.004) { float d = (1.0 - rv.b) * 0.8; d += (nf.r - 0.5) * 0.05; float aa = fwidth(p.x) * 1.2 + 0.004;",
+    "    float bank = 1.0 - smoothstep(wd + 0.035, wd + 0.085 + aa, d), wtr = 1.0 - smoothstep(wd - aa, wd + aa * 0.5, d);",
+    "    c = mix(c, mix(vec3(0.66, 0.55, 0.36), sc * 0.95, cov), bank * 0.75);",
+    "    float s = atan(rv.g - 0.5, rv.r - 0.5) / 6.2831853; float lat = d; float fall = top < 0.25 ? vYw * 0.7 : 0.0;",
+    "    float f1 = texture2D(tNoise, vec2(s * 2.0 - uT * 0.16 + fall, lat * 1.7)).a, f2 = texture2D(tNoise, vec2(s * 1.0 - uT * 0.085 + fall, lat * 0.9 + 0.37)).r;",
+    "    float gl = smoothstep(0.60, 0.80, f1 * 0.55 + f2 * 0.55);",
+    "    vec3 wc = mix(vec3(0.045, 0.23, 0.32), vec3(0.10, 0.40, 0.46), smoothstep(0.0, 1.0, d / max(wd, 0.01))); wc = mix(wc, vec3(0.30, 0.20, 0.09), Wx.b * 0.7);",
+    "    wc += vec3(0.55, 0.68, 0.66) * gl * 0.75; if (top < 0.25) wc = mix(wc, vec3(0.75, 0.86, 0.88), 0.35 + 0.5 * gl);",
+    "    float ice = B.a * smoothstep(0.25, 0.6, nf.r + 0.25); wc = mix(wc, vec3(0.62, 0.78, 0.88) * (0.9 + 0.2 * nf.g), ice * 0.9);",
+    "    wc = mix(wc, vec3(0.70, 0.80, 0.78), smoothstep(wd * 0.72, wd, d) * 0.45);",
+    "    c = mix(c, wc, wtr); gSnow.y = wtr; }",
+    "  c = mix(c, c * vec3(0.62, 0.68, 0.74), Wx.b * 0.55);",
+    "  float o1 = clamp((L1.g - vCH) * 1.3, 0.0, 0.62) * smoothstep(0.12, 0.5, b1) * step(1.5, L1.r) * step(0.02, L1.b), o2 = clamp((L2.g - vCH) * 1.3, 0.0, 0.62) * smoothstep(0.12, 0.5, b2) * step(1.5, L2.r) * step(0.02, L2.b);",
+    "  c *= 1.0 - max(o1, o2);",
+    "  return c;",
+    "}",
+    "vec3 liveSide(vec2 p, float y, vec3 topc, float H, vec4 LD, float snow){",
+    "  float n = texture2D(tNoise, vec2((p.x + p.y) * 0.35, y * 0.5)).r, st = texture2D(tNoise, vec2((p.x - p.y) * 0.06, y * 1.9)).g;",
+    "  vec3 so = mix(vec3(0.17, 0.095, 0.050), vec3(0.42, 0.27, 0.145), st); so = mix(so, vec3(0.20, 0.20, 0.17) * (0.7 + 0.9 * st), smoothstep(3.4, 4.6, LD.r) * 0.75); so *= 0.75 + 0.5 * n;",
+    "  float dp = H - y; float lip = 1.0 - smoothstep(0.035 + 0.06 * n, 0.075 + 0.09 * n, dp);",
+    "  so = mix(so, topc * 0.80, lip); so = mix(so, vec3(0.80, 0.86, 0.94), snow * (1.0 - smoothstep(0.03 + 0.09 * n, 0.07 + 0.12 * n, dp)));",
+    "  so *= mix(0.42, 1.0, smoothstep(0.20, 0.44, y)); return so; }",
+  ].join("\n");
+  var cellBody = [
+    "if (uFlat > 0.5) { gLum = dot(diffuseColor.rgb, vec3(0.2126, 0.7152, 0.0722)); } else { vec2 cu = cellUV(vCtr); vec4 LD = texture2D(tLand, cu); vec4 TI = texture2D(tTint, cu); float lt = dot(diffuseColor.rgb, vec3(0.333));",
+    "  vec3 c; if (LD.r > 1.5 && LD.r < 5.5) { c = liveLand(vWorld, vLocal, vCtr, vTop); if (vTop < 0.25) { c = mix(liveSide(vWorld, vYw, c, vCH, LD, gSnow.x), c, gSnow.y); } else { c = mix(c, TI.rgb, TI.a * (1.0 - gSnow.y)); if (vTop < 0.75) c = c * 1.10 + 0.012; } }",
+    "  else c = " + G("paper") + ";",
+    "  c = LD.r > 1.5 && LD.r < 5.5 && vTop > 0.25 ? mix(grade(c), c, TI.a * 0.8) : c;",
+    "  float cs = smoothstep(0.52, 0.80, texture2D(tNoise, vWorld * 0.021 + vec2(uT * 0.0042, uT * 0.0016)).r); c *= 1.0 - 0.30 * cs * uShade;",
+    "  float lum = dot(c, vec3(0.2126, 0.7152, 0.0722)); vec3 fade = mix(vec3(lum), c, 0.30); fade = mix(fade, " + G("paper") + " * (0.55 + 0.75 * sqrt(lum)), 0.62); c = mix(c, fade, LD.a);",
+    "  float kn = clamp(LD.b, 0.0, 1.0); if (kn < 0.999) { float e = kn * 1.5 - 0.5 * texture2D(tNoise, vWorld * 0.33).r; c = mix(" + G("paper") + ", c, smoothstep(0.0, 0.3, e)); }",
+    "  diffuseColor.rgb = c; gLum = dot(c, vec3(0.2126, 0.7152, 0.0722)); }",
+  ].join("\n");
+
+  var SEA_VS = "varying vec2 vW; varying vec3 vP; void main(){ vec4 w = modelMatrix * vec4(position, 1.0); vW = w.xz; vP = w.xyz; gl_Position = projectionMatrix * viewMatrix * w; }";
+  var SEA_FS = [
+    "varying vec2 vW; varying vec3 vP;",
+    "uniform sampler2D tShore; uniform sampler2D tKnown; uniform sampler2D tNoise; uniform sampler2D tWave;",
+    "uniform vec4 uShRect; uniform float uT; uniform float uShade; uniform vec3 uShal; uniform vec3 uMid; uniform vec3 uDeep; uniform vec3 uSky; uniform vec3 uSunC; uniform vec3 uSunD; uniform float uWindy; uniform float uDimK; uniform float uTide; uniform float uRed; uniform float uGridK; uniform float uPx; uniform vec4 uTy;",
+    "vec4 N(vec2 p){ return texture2D(tNoise, p); }",
+    GRADE_GL,
+    "float hd(vec2 d){ return max(abs(d.x), max(abs(d.x * 0.5 + d.y * 0.8660254), abs(d.x * 0.5 - d.y * 0.8660254))); }",
+    "float hexLine(vec2 p, float w){ float h = 0.8660254, r0 = floor(p.y / h), best = 9.0; for (int k = -1; k <= 2; k++) { float r = r0 + float(k), off = mod(r, 2.0) > 0.5 ? 0.5 : 0.0, c = floor(p.x - off + 0.5) + off; best = min(best, hd(p - vec2(c, r * h))); } float aa = fwidth(p.x) + 0.004; return smoothstep(0.5 - w - aa, 0.5 - w + aa, best); }",
+    "vec3 sea(vec2 p, vec4 S, float inside, float stormy){",
+    "  float d = S.r * 3.0, deep = mix(1.0, S.a, inside), mud = S.b;",
+    "  vec2 w1 = vec2(0.83, 0.55), w2 = vec2(-0.42, 0.91);",
+    "  vec4 a = N(p * 0.115 + w1 * uT * 0.0105), b = N(p * 0.19 - w2 * uT * 0.0125 + 0.4), f = N(p * 0.17 + w2 * uT * 0.014 + a.rg * 0.05), g = N(p * 0.045 + w1 * uT * 0.0030);",
+    "  float sm = clamp(d / 1.9, 0.0, 1.0); sm = clamp(sm * 0.55 + deep * 0.55, 0.0, 1.0);",
+    "  vec3 c = mix(uShal, uMid, smoothstep(0.02, 0.45, sm + (g.r - 0.5) * 0.22)); c = mix(c, uDeep, smoothstep(0.42, 0.98, sm + (g.g - 0.5) * 0.28));",
+    "  c = mix(c, vec3(0.30, 0.42, 0.30), mud * (1.0 - smoothstep(0.3, 1.5, d)) * 0.55);",
+    "  float sw = sin(dot(p, w1) * 1.15 + (g.r - 0.5) * 9.0 + (a.r - 0.5) * 2.2 - uT * 0.80) * 0.5 + 0.5; float sw2 = sin(dot(p, w2) * 2.7 + (a.g - 0.5) * 7.0 - uT * 1.10) * 0.5 + 0.5; float fine = clamp(1.35 - uPx * 26.0, 0.0, 1.0);",
+    "  float hgt = sw * 0.62 + sw2 * 0.24 + f.r * 0.20; c *= 0.71 + 0.56 * hgt;",
+    "  vec2 e = vec2(0.05, 0.0); vec4 f0 = N(p * 0.23 - w1 * uT * 0.017), f1 = N((p + e.xy) * 0.23 - w1 * uT * 0.017), f2 = N((p + e.yx) * 0.23 - w1 * uT * 0.017); float h0 = f.a + f0.a; vec4 fx = N((p + e.xy) * 0.17 + w2 * uT * 0.014 + a.rg * 0.05), fy = N((p + e.yx) * 0.17 + w2 * uT * 0.014 + a.rg * 0.05); float rp = 0.30 * fine;",
+    "  vec3 nr = normalize(vec3((h0 - fx.a - f1.a) * rp + (sw - 0.5) * 0.16 + (sw2 - 0.5) * 0.10, 1.0, (h0 - fy.a - f2.a) * rp + (sw2 - 0.5) * 0.14));",
+    "  vec3 V = normalize(cameraPosition - vP), Hh = normalize(V + uSunD); float fr = pow(1.0 - max(dot(nr, V), 0.0), 3.0);",
+    "  c = mix(c, uSky, clamp(fr * 0.55 + 0.03, 0.0, 0.5)); float sp = pow(max(dot(nr, Hh), 0.0), 46.0); c += uSunC * sp * 0.55 * (0.4 + 0.6 * smoothstep(0.45, 0.8, a.g));",
+    "  vec2 wq = vec2(dot(p, w1), dot(p, w2)); float st = N(vec2(wq.x * 0.55 - uT * 0.02, wq.y * 0.13)).r * 0.6 + N(vec2(wq.x * 0.31 - uT * 0.012, wq.y * 0.09 + 0.3)).g * 0.4; float cap = smoothstep(0.76 - uWindy * 0.10 - stormy * 0.07, 0.86 - uWindy * 0.08, st + (sw - 0.5) * 0.12) * smoothstep(0.32, 0.62, f0.a * 0.6 + f.a * 0.4) * (0.35 + 0.65 * fine); c = mix(c, vec3(0.80, 0.88, 0.90), cap * (0.22 + 0.30 * uWindy + 0.20 * stormy));",
+    "  float ca = abs(N(p * 0.36 + w1 * uT * 0.016).r - N(p * 0.36 - w2 * uT * 0.017 + 0.5).g); c += vec3(0.30, 0.42, 0.34) * smoothstep(0.055, 0.0, ca) * (1.0 - smoothstep(0.15, 1.35, d)) * 0.45 * (1.0 - mud * 0.7);",
+    "  float tide = uTide * (0.10 + 0.46 * smoothstep(0.25, 0.75, a.r * 0.4 + N(p * 0.31).g * 0.7)); float mf = mud * (1.0 - smoothstep(tide - 0.10, tide + 0.03, d));",
+    "  if (mf > 0.003) { float ch = abs(N(p * 0.27 + 0.13).r - 0.5) + 0.35 * abs(N(p * 0.71).g - 0.5); vec3 mc = mix(vec3(0.20, 0.145, 0.095), vec3(0.36, 0.275, 0.19), N(p * 0.9).r); mc = mix(vec3(0.10, 0.20, 0.21), mc, smoothstep(0.025, 0.075, ch)); mc += uSky * 0.16 * smoothstep(0.5, 0.75, f.r); c = mix(c, mc, mf * 0.92); }",
+    "  float br = N(p * 0.23 + 0.7).r, ph = d * 2.35 + uT * 0.135 + br * 1.15, fp = fract(ph); float lineW = smoothstep(0.0, 0.05, fp) * (1.0 - smoothstep(0.05, 0.30, fp)); float mk = (1.0 - smoothstep(0.25, 1.15, d)) * smoothstep(0.26, 0.52, N(p * 0.42 + floor(ph) * 0.31).g);",
+    "  c = mix(c, vec3(0.90, 0.95, 0.94), lineW * mk * 0.72 * (0.45 + 0.55 * smoothstep(0.35, 0.6, f.a)));",
+    "  float lap = 0.055 + 0.035 * sin(uT * 0.9 + br * 14.0); c = mix(c, vec3(0.95, 0.97, 0.95), (1.0 - smoothstep(lap - 0.02, lap + 0.045, d)) * (0.55 + 0.45 * f.a) * (1.0 - mf * 0.5) * inside);",
+    "  c = mix(c, vec3(0.34, 0.075, 0.045) * (0.7 + 0.9 * f.r), uRed * stormy * smoothstep(0.35, 0.6, a.g + (1.0 - deep) * 0.15) * 0.85);",
+    "  return grade(c); }",
+    "vec3 paper(vec2 p, vec4 S, float inside, float outl){",
+    "  vec4 a = N(p * 0.031 + 0.11), b = N(p * 0.21), f = N(p * vec2(1.7, 0.42)), f2 = N(p * vec2(0.36, 1.9) + 0.4); float sd = mix(3.0, S.r * 3.0 - S.g * 1.5, inside);",
+    "  vec3 c = " + G("paper") + "; c *= 0.93 + 0.11 * a.r + 0.05 * b.g; c *= 1.0 - 0.09 * smoothstep(0.60, 0.86, f.a * 0.6 + f.r * 0.4) - 0.06 * smoothstep(0.62, 0.88, f2.a * 0.6 + f2.r * 0.4); c = mix(c, c * vec3(0.90, 0.76, 0.55), smoothstep(0.62, 0.95, a.g) * 0.24);",
+    "  float land = 1.0 - smoothstep(-0.03, 0.03, sd);",
+    "  vec3 sc = c * mix(vec3(0.70, 0.83, 0.84), vec3(0.86, 0.92, 0.90), smoothstep(0.0, 1.6, sd + (b.r - 0.5) * 0.9)); vec3 lc = c * mix(vec3(0.94, 0.84, 0.60), vec3(1.03, 1.0, 0.92), smoothstep(0.0, 1.1, -sd + (b.r - 0.5) * 0.7));",
+    "  c = mix(sc, lc, land);",
+    "  float ww = max(0.013, uPx * 0.7); float wob = (N(p * 0.62).r - 0.5) * 0.10; float ls = 0.0; ls = max(ls, (1.0 - smoothstep(ww, ww * 2.2, abs(sd + wob - 0.20))) * 0.62); ls = max(ls, (1.0 - smoothstep(ww, ww * 2.1, abs(sd + wob * 1.5 - 0.42))) * 0.42); ls = max(ls, (1.0 - smoothstep(ww, ww * 2.0, abs(sd + wob * 2.0 - 0.70))) * 0.26);",
+    "  ls *= smoothstep(0.30, 0.52, N(p * 0.36 + 0.2).g) * (1.0 - land) * inside; float wv = texture2D(tWave, p / 6.0).r * smoothstep(1.0, 1.6, sd) * 0.50 * smoothstep(0.30, 0.55, a.r * 0.6 + b.g * 0.4);",
+    "  vec3 ink = " + G("ink") + "; c = mix(c, mix(ink, vec3(0.05, 0.13, 0.17), 0.6), max(ls, wv) * 0.8);",
+    "  float bw = 0.030 + 0.040 * N(p * 0.19 + 0.5).r; bw = max(bw, uPx * 1.1); float cd = abs(sd + (b.a - 0.5) * 0.035); float cl = (1.0 - smoothstep(bw * 0.62, bw + uPx * 0.8, cd)) * (0.72 + 0.28 * smoothstep(0.28, 0.5, f.a)); c = mix(c, ink, cl * inside * 0.93);",
+    "  c = mix(c, c * vec3(0.86, 0.85, 0.82), outl * land); float ht = abs(fract((p.x + p.y) * 1.6 + (b.r - 0.5) * 0.15) - 0.5); c = mix(c, ink, outl * land * (1.0 - smoothstep(0.02, 0.05 + uPx * 1.6, ht)) * 0.16);",
+    "  return c; }",
+    "void main(){",
+    "  vec2 uv = (vW - uShRect.xy) / uShRect.zw; vec2 q = max(abs(uv - 0.5) - 0.5, 0.0) * uShRect.zw; float outd = length(q), inside = 1.0 - smoothstep(0.0, 0.6, outd);",
+    "  vec2 cu = clamp(uv, 0.0, 1.0); vec4 S = texture2D(tShore, cu), Kn = texture2D(tKnown, cu); vec4 nb = N(vW * 0.17), nc = N(vW * 0.61);",
+    "  float kn = Kn.r * (1.0 - smoothstep(0.0, 1.5, outd)); float edge = kn + (nb.r - 0.5) * 0.62 + (nc.g - 0.5) * 0.20; float lv = smoothstep(0.44, 0.58, edge) * step(0.01, kn);",
+    "  vec3 c;",
+    "  float ty = uTy.w * (1.0 - smoothstep(uTy.z * 0.5, uTy.z * 1.3, distance(vW, uTy.xy))); float storm = max(Kn.a * step(0.5, uRed + uWindy), ty);",
+    "  vec3 pc = paper(vW, S, inside, Kn.b * 0.0 + step(0.5, texture2D(tKnown, cu).b) * 0.0);",
+    "  if (lv > 0.001) { vec3 w = sea(vW, S, inside, storm); vec2 sh = vW - uSunD.xz * 0.30; vec4 S2 = texture2D(tShore, clamp((sh - uShRect.xy) / uShRect.zw, 0.0, 1.0)); w *= 1.0 - 0.40 * smoothstep(0.01, 0.10, S2.g * 1.5) * inside;",
+    "    w = mix(w, w * 0.80, hexLine(vW, 0.012) * uGridK); float cs = smoothstep(0.52, 0.80, N(vW * 0.021 + vec2(uT * 0.0042, uT * 0.0016)).r); w *= 1.0 - 0.24 * cs * uShade; w *= 1.0 - 0.25 * ty;",
+    "    vec3 fd = mix(vec3(dot(w, vec3(0.2126, 0.7152, 0.0722))), w, 0.40); fd = mix(fd, pc * vec3(0.74, 0.86, 0.86), 0.55); w = mix(w, fd, Kn.g);",
+    "    c = mix(pc, w, lv); } else c = pc;",
+    "  float rim = (1.0 - smoothstep(0.0, 0.07, abs(edge - 0.47))) * step(0.02, kn) * (1.0 - step(0.999, kn)); c = mix(c, c * vec3(0.58, 0.66, 0.66), rim * 0.55);",
+    "  float ld = smoothstep(0.02, 0.10, S.g * 1.5) * inside; c *= 1.0 - 0.52 * smoothstep(0.06, 0.62, Kn.r) * ld;",
+    "  c *= 1.0 - 0.34 * ty;",
+    "  c = mix(c, vec3(0.012, 0.010, 0.009), uDimK * (1.0 - lv * 0.4));",
+    "  gl_FragColor = vec4(c, 1.0);",
+    "  #include <encodings_fragment>",
+    "}",
+  ].join("\n");
+
+  var CLOUD_FS = [
+    "varying vec2 vW; varying vec3 vP; uniform sampler2D tNoise; uniform sampler2D tKnown; uniform vec4 uShRect; uniform float uT; uniform float uLay; uniform vec3 uCol; uniform float uK; uniform vec3 uStorm; uniform float uStormK; uniform float uFar;",
+    "void main(){ vec2 uv = (vW - uShRect.xy) / uShRect.zw; vec2 q = max(abs(uv - 0.5) - 0.5, 0.0) * uShRect.zw; float od = length(q); vec4 Kn = texture2D(tKnown, clamp(uv, 0.0, 1.0));",
+    "  vec2 dr = vec2(uT * 0.0052, uT * 0.0019); vec4 a = texture2D(tNoise, vW * 0.052 + dr + uLay * 0.13), b = texture2D(tNoise, vW * 0.135 + dr * 2.1 - uLay * 0.21), e = texture2D(tNoise, vW * 0.33 + dr * 3.4);",
+    "  float n = a.r * 0.55 + b.g * 0.32 + e.r * 0.16; float w = Kn.b * (1.0 - smoothstep(0.0, 2.0, od));",
+    "  float band = smoothstep(0.02, 0.22, w) * (1.0 - smoothstep(0.40, 0.72, w)); float far = 0.13 * (1.0 - smoothstep(0.0, 0.25, w));",
+    "  float dn = smoothstep(0.50 - band * 0.16 + uLay * 0.05, 0.80 - band * 0.10, n) * max(band, far); vec4 b2 = texture2D(tNoise, (vW - vec2(0.55, 0.42)) * 0.135 + dr * 2.1 - uLay * 0.21);",
+    "  float li = clamp(0.72 + (b.g - b2.g) * 1.7 + uLay * 0.12, 0.0, 1.0); vec3 c = uCol * mix(vec3(0.66, 0.68, 0.72), vec3(1.0), li); float al = dn * uK;",
+    "  if (uStormK > 0.001) { float st = Kn.a * uStormK * smoothstep(0.22, 0.60, n + Kn.a * 0.16); vec3 sc = uStorm * (0.55 + 0.75 * li); c = mix(c, sc, st / max(st + al, 0.001)); al = max(al, st * 0.52); }",
+    "  gl_FragColor = vec4(c, al);",
+    "  #include <encodings_fragment>",
+    "}",
+  ].join("\n");
+
+  var GLYPH_VS = "attribute vec4 aG; attribute vec4 aU; attribute vec4 aD; uniform float uY; uniform float uPx; varying vec2 vUv; varying vec2 vC; void main(){ vUv = aU.xy + uv * aU.zw; vC = aG.xy; float k = 1.0 + clamp((uPx - 0.035) * 9.0, 0.0, 0.85); vec2 o = vec2(position.x * aG.z * k, -(position.y + 0.36) * aG.w * k + 0.36 * aG.w); vec3 p = vec3(aG.x + o.x * aD.x - o.y * aD.y, uY, aG.y + o.x * aD.y + o.y * aD.x); gl_Position = projectionMatrix * viewMatrix * vec4(p, 1.0); }";
+  var GLYPH_FS = [
+    "varying vec2 vUv; varying vec2 vC; uniform sampler2D tMap; uniform sampler2D tKnown; uniform vec4 uShRect; uniform float uDimK;",
+    "void main(){ vec4 c = texture2D(tMap, vUv); float k = texture2D(tKnown, clamp((vC - uShRect.xy) / uShRect.zw, 0.0, 1.0)).r; c.a *= 1.0 - smoothstep(0.10, 0.45, k); if (c.a < 0.01) discard;",
+    "  vec3 l = pow(c.rgb, vec3(2.2)); l = mix(l, vec3(0.012, 0.010, 0.009), uDimK); gl_FragColor = vec4(l, c.a);",
+    "  #include <encodings_fragment>",
+    "}",
+  ].join("\n");
+
+  var PART_VS = [
+    "attribute vec4 aP; attribute vec4 aR; uniform float uT; uniform float uK; uniform float uSize; varying vec2 vQ; varying float vA; varying vec4 vR; varying float vL;",
+    "void main(){ vQ = position.xy * 2.0; vR = aR; vec3 p = aP.xyz; vec2 q = position.xy; float s = aP.w * uSize; vec4 mv;",
+    "#if KIND == 0",   // 비: 비스듬한 빗줄기
+    "  float sp = 4.6 + aR.y * 1.8, H = 3.4, f = fract(aR.x + uT * sp / H); p.y += H * (1.0 - f); p.x += -0.9 * (1.0 - f) + 0.9 * f * 0.2; vL = f; vA = smoothstep(0.0, 0.08, f) * 0.85;",
+    "  vec3 dir = normalize(vec3(0.27, -1.0, 0.04)); mv = viewMatrix * vec4(p + dir * q.y * 0.62, 1.0); mv.x += q.x * 0.022 * (1.0 + aR.z) * uSize;",
+    "#elif KIND == 1",  // 눈송이
+    "  float H = 1.7 + 1.5 * aR.z, f = fract(aR.x + uT * (0.10 + aR.y * 0.07)); p.y += H * (1.0 - f); p.x += sin(uT * 0.7 + aR.z * 40.0) * 0.22 + f * 0.7; p.z += cos(uT * 0.5 + aR.w * 40.0) * 0.18; vL = f; vA = smoothstep(0.0, 0.12, f) * (1.0 - smoothstep(0.92, 1.0, f)) * step(aR.w, 1.0 - 0.62 * f) * (0.55 + 0.45 * aR.z); mv = viewMatrix * vec4(p, 1.0); mv.xy += q * s;",
+    "#elif KIND == 2",  // 꽃잎·낙엽
+    "  float H = 1.5, f = fract(aR.x + uT * (0.055 + aR.y * 0.04)); p.y += H * (1.0 - f) * (0.4 + aR.w); p.x += f * 1.9 + sin(uT * 1.1 + aR.z * 40.0) * 0.2; p.z += f * 0.5 + cos(uT * 0.9 + aR.w * 40.0) * 0.2; vL = f; vA = smoothstep(0.0, 0.1, f) * (1.0 - smoothstep(0.88, 1.0, f));",
+    "  float an = uT * (1.0 + aR.y * 2.0) + aR.z * 20.0; q = vec2(q.x * cos(an) - q.y * sin(an), (q.x * sin(an) + q.y * cos(an)) * (0.35 + 0.65 * abs(sin(an * 0.7)))); mv = viewMatrix * vec4(p, 1.0); mv.xy += q * s;",
+    "#elif KIND == 3",  // 연기
+    "  float f = fract(aR.x + uT * (0.075 + aR.y * 0.035)); p.y += 0.15 + 2.9 * f; p.x += f * f * 2.4 + sin(uT * 0.6 + aR.z * 20.0) * 0.12; p.z -= f * 0.5; vL = f; vA = smoothstep(0.0, 0.10, f) * (1.0 - smoothstep(0.45, 1.0, f)); mv = viewMatrix * vec4(p, 1.0); mv.xy += q * s * (0.55 + 2.3 * f);",
+    "#elif KIND == 4",  // 불꽃
+    "  float f = fract(aR.x + uT * (0.8 + aR.y * 0.5)); p.y += 0.02 + 0.32 * f; vL = f; vA = 1.0 - f; mv = viewMatrix * vec4(p, 1.0); mv.xy += (q + vec2(0.0, 0.35)) * s * vec2(1.0 - 0.6 * f, 1.35);",
+    "#else",            // 빗방울 튐 고리
+    "  float f = fract(aR.x + uT * (0.9 + aR.y * 0.4)); vL = f; vA = (1.0 - f) * 0.7; p.x += (fract(aR.z * 7.0 + floor(aR.x + uT * (0.9 + aR.y * 0.4)) * 0.37) - 0.5) * 0.7; p.y += 0.02; p.xz += q * s * (0.3 + f); mv = viewMatrix * vec4(p, 1.0);",
+    "#endif",
+    "  vA *= uK; gl_Position = projectionMatrix * mv; }",
+  ].join("\n");
+  var PART_FS = [
+    "varying vec2 vQ; varying float vA; varying vec4 vR; varying float vL; uniform vec3 uC1; uniform vec3 uC2; uniform vec3 uC3;",
+    "void main(){ float r = length(vQ), a = vA; vec3 c = mix(uC1, uC2, step(0.5, vR.z)); c = mix(c, uC3, step(0.75, vR.w));",
+    "#if KIND == 0", "  a *= (1.0 - abs(vQ.x)) * smoothstep(-1.0, 0.4, vQ.y * -1.0 + 0.4);",
+    "#elif KIND == 1", "  a *= 1.0 - smoothstep(0.45, 1.0, r);",
+    "#elif KIND == 2", "  float lf = length(vQ * vec2(1.0, 1.7) + vec2(0.0, 0.25 * vQ.x)); if (lf > 0.9) discard; c *= 0.85 + 0.3 * smoothstep(-0.6, 0.6, vQ.x);",
+    "#elif KIND == 3", "  a *= (1.0 - smoothstep(0.15, 1.0, r + 0.18 * sin(vQ.x * 5.0 + vR.x * 30.0) * sin(vQ.y * 4.0 + vR.y * 30.0))) * 0.62; c = mix(uC1, uC2, smoothstep(0.0, 0.7, vL)); c *= 0.86 + 0.3 * (vQ.y - vQ.x) * 0.5; c = mix(c, uC3, (1.0 - smoothstep(0.0, 0.16, vL)) * 0.8);",
+    "#elif KIND == 4", "  float fl = 1.0 - smoothstep(0.2, 0.95, length(vQ * vec2(1.5, 0.95) + vec2(0.0, 0.25))); a *= fl; c = mix(uC1, uC2, smoothstep(0.1, 0.8, vL + r * 0.4));",
+    "#else", "  a *= smoothstep(0.62, 0.80, r) * (1.0 - smoothstep(0.86, 1.0, r));",
+    "#endif",
+    "  if (a < 0.008) discard; gl_FragColor = vec4(c, a);", "  #include <encodings_fragment>", "}",
+  ].join("\n");
+
+  var TY_FS = [
+    "varying vec2 vUv; uniform float uT; uniform float uK; uniform sampler2D tNoise;",
+    "void main(){ vec2 q = vUv * 2.0 - 1.0; float r = length(q); if (r > 1.0) discard; float a = atan(-q.y, q.x) / 6.2831853;",
+    "  float sp = a + 0.42 * log(r + 0.05) - uT * 0.045; float n1 = texture2D(tNoise, vec2(sp * 2.0, r * 0.9 - uT * 0.010)).r, n2 = texture2D(tNoise, vec2(sp * 4.0 + 0.3, r * 1.9 - uT * 0.02)).g, n3 = texture2D(tNoise, vec2(sp * 9.0, r * 3.6)).a;",
+    "  float arm = 0.5 + 0.5 * cos(sp * 6.2831853 * 2.0); float d = arm * 0.72 + n1 * 0.62 + n2 * 0.30 + n3 * 0.10 - 0.62 - r * 0.55 + (1.0 - smoothstep(0.10, 0.42, r)) * 0.62; float eye = smoothstep(0.045, 0.085, r);",
+    "  float al = smoothstep(0.02, 0.42, d) * eye * (1.0 - smoothstep(0.80, 1.0, r)); float sh = clamp(0.58 + (n1 - 0.5) * 0.9 + (n2 - 0.5) * 0.7 + arm * 0.18, 0.0, 1.0);",
+    "  vec3 c = mix(vec3(0.20, 0.25, 0.32), vec3(0.93, 0.95, 0.97), sh); c = mix(c, vec3(0.13, 0.17, 0.24), (1.0 - smoothstep(0.085, 0.15, r)) * 0.55); gl_FragColor = vec4(c, al * 0.93 * uK);",
+    "  #include <encodings_fragment>", "}",
+  ].join("\n");
+
+  var BIRD_VS = [
+    "attribute vec4 aB; attribute vec4 aC; uniform float uT; varying float vS;",   // aB: 원 중심 x,z · 반지름 · 속도   aC: 무리 안 자리(뒤, 옆) · 위상 · 높이
+    "void main(){ float th = uT * aB.w + aC.z; float R = aB.z; vec2 c = aB.xy + vec2(cos(th), sin(th) * 0.62) * R; vec2 d = normalize(vec2(-sin(th), cos(th) * 0.62)) * sign(aB.w); vec2 n = vec2(-d.y, d.x);",
+    "  vec2 b = c - d * aC.x + n * aC.y; float fl = sin(uT * 6.5 + aC.x * 9.0 + aC.y * 5.0) * (0.35 + 0.65 * step(0.0, sin(uT * 0.7 + aC.x * 3.0))); vec3 p = vec3(b.x, aC.w + sin(uT * 0.5 + aC.z) * 0.12, b.y);",
+    "  p.xz += d * position.z + n * position.x; p.y += abs(position.x) * fl * 0.75; vS = 0.62 + 0.38 * step(0.0, position.x * fl); gl_Position = projectionMatrix * viewMatrix * vec4(p, 1.0); }",
+  ].join("\n");
+  var BIRD_FS = "varying float vS; uniform vec3 uCol; uniform float uA; void main(){ gl_FragColor = vec4(uCol * vS, uA);\n#include <encodings_fragment>\n}";
+
+  function flatGeo(THREE, tris, extra) {
+    var pos = [], ex = {}; for (var k in extra) ex[k] = [];
+    tris.forEach(function (t) { for (var i = 0; i < 3; i++) { pos.push(t[i][0], t[i][1], t[i][2]); for (var k2 in extra) ex[k2].push(extra[k2](t[i], t)); } });
+    var g = new THREE.BufferGeometry();
+    g.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
+    for (k in ex) g.setAttribute(k, new THREE.Float32BufferAttribute(ex[k], 1));
+    g.computeVertexNormals();
+    return g;
+  }
+  function pineGeo(THREE) {   // 솔: 세 단 + 줄기. aTrunk 1 = 줄기, aUp = 단 안 높이(0 처마 .. 1 꼭대기)
+    var T = [], n = 7;
+    [[0.125, 0.05, 0.17], [0.098, 0.14, 0.15], [0.066, 0.225, 0.15]].forEach(function (c, j) {
+      for (var i = 0; i < n; i++) {
+        var a = (i / n + j * 0.07) * 6.2832, b = ((i + 1) / n + j * 0.07) * 6.2832, r = c[0] * (i % 2 ? 1 : 0.9), r2 = c[0] * (i % 2 ? 0.9 : 1);
+        T.push([[Math.cos(a) * r, c[1], Math.sin(a) * r, 0], [0, c[1] + c[2], 0, 1], [Math.cos(b) * r2, c[1], Math.sin(b) * r2, 0]]);
+      }
+    });
+    for (var i = 0; i < 4; i++) { var a = i / 4 * 6.2832, b = (i + 1) / 4 * 6.2832; T.push([[Math.cos(a) * 0.02, 0, Math.sin(a) * 0.02, 0, 1], [Math.cos(a) * 0.018, 0.08, Math.sin(a) * 0.018, 0, 1], [Math.cos(b) * 0.02, 0, Math.sin(b) * 0.02, 0, 1]]); }
+    return flatGeo(THREE, T, { aTrunk: function (p) { return p[4] || 0; }, aUp: function (p) { return p[3] || 0; } });
+  }
+  function leafGeo(THREE) {   // 활엽수: 울퉁불퉁한 둥근 수관 셋 + 줄기
+    var T = [], r = rngOf(9);
+    [[0, 0.215, 0, 0.098], [0.062, 0.165, 0.03, 0.074], [-0.055, 0.17, -0.028, 0.07]].forEach(function (b, bi) {
+      var J = {}, ico = new THREE.IcosahedronGeometry(1, bi ? 0 : 1), P0 = ico.attributes.position, ix = ico.index;   // 큰 덩이만 곱게(나무 수천 그루)
+      function v(i) {
+        i = ix ? ix.getX(i) : i;
+        var x = P0.getX(i), y = P0.getY(i), z = P0.getZ(i), k = x.toFixed(2) + y.toFixed(2) + z.toFixed(2);
+        if (!J[k]) J[k] = 0.86 + r() * 0.28;
+        return [b[0] + x * b[3] * J[k], b[1] + y * b[3] * 0.88 * J[k], b[2] + z * b[3] * J[k], (y + 1) / 2];
+      }
+      var n = ix ? ix.count : P0.count;
+      for (var i = 0; i < n; i += 3) T.push([v(i), v(i + 1), v(i + 2)]);
+    });
+    for (var i = 0; i < 4; i++) { var a = i / 4 * 6.2832, c = (i + 1) / 4 * 6.2832; T.push([[Math.cos(a) * 0.022, 0, Math.sin(a) * 0.022, 0, 1], [Math.cos(a) * 0.016, 0.14, Math.sin(a) * 0.016, 0, 1], [Math.cos(c) * 0.022, 0, Math.sin(c) * 0.022, 0, 1]]); }
+    return flatGeo(THREE, T, { aTrunk: function (p) { return p[4] || 0; }, aUp: function (p) { return p[3] || 0; } });
+  }
+  function peakGeo(THREE, seed) {   // 능선이 있는 봉우리(고리 7 × 살 18)
+    var r = rngOf(seed), seg = 18, ring = 7, rid = [], T = [], i, j, nR = 4 + Math.floor(r() * 2), ph = r() * 6.28;
+    for (i = 0; i < seg; i++) { var a = i / seg * 6.2832; rid.push(0.5 + 0.5 * Math.cos(a * nR + ph + Math.sin(a * 2 + ph) * 0.7)); }
+    var V = [];
+    for (j = 0; j <= ring; j++) {
+      var f = j / ring, row = [];
+      for (i = 0; i < seg; i++) {
+        var an = i / seg * 6.2832 + f * 0.25, k0 = rid[i], q = 1 - f, rr = 0.60 * (0.30 * q + 0.70 * Math.pow(q, 1.55)) * (0.70 + 0.46 * k0 * (0.35 + 0.65 * Math.min(1, q * 1.6)));
+        var h = f * 0.80 + (k0 - 0.5) * 0.13 * Math.sin(f * Math.PI) + (r() - 0.5) * 0.05 * Math.sin(f * Math.PI);
+        row.push([Math.cos(an) * rr + (r() - 0.5) * 0.03 * q * f * 4, Math.max(-0.02, h - 0.02), Math.sin(an) * rr + (r() - 0.5) * 0.03 * q * f * 4, f]);
+      }
+      V.push(row);
+    }
+    for (j = 0; j < ring; j++) for (i = 0; i < seg; i++) { var k = (i + 1) % seg; T.push([V[j][i], V[j + 1][i], V[j][k]]); if (j < ring - 1) T.push([V[j][k], V[j + 1][i], V[j + 1][k]]); }
+    var G0 = flatGeo(THREE, T, { aUp: function (p) { return Math.min(1, p[1] / 0.78); } });
+    var Pp = G0.attributes.position, Nn = G0.attributes.normal, M = {}, k3, q3;
+    for (k3 = 0; k3 < Pp.count; k3++) { q3 = Pp.getX(k3).toFixed(3) + "," + Pp.getY(k3).toFixed(3) + "," + Pp.getZ(k3).toFixed(3); var m3 = M[q3] || (M[q3] = [0, 0, 0]); m3[0] += Nn.getX(k3); m3[1] += Nn.getY(k3); m3[2] += Nn.getZ(k3); }
+    for (k3 = 0; k3 < Pp.count; k3++) {
+      m3 = M[Pp.getX(k3).toFixed(3) + "," + Pp.getY(k3).toFixed(3) + "," + Pp.getZ(k3).toFixed(3)]; var ml = Math.hypot(m3[0], m3[1], m3[2]) || 1;
+      var nx = Nn.getX(k3) * 0.68 + m3[0] / ml * 0.32, ny = Nn.getY(k3) * 0.68 + m3[1] / ml * 0.32, nz3 = Nn.getZ(k3) * 0.68 + m3[2] / ml * 0.32, nl = Math.hypot(nx, ny, nz3) || 1;
+      Nn.setXYZ(k3, nx / nl, ny / nl, nz3 / nl);
+    }
+    return G0;
+  }
+
+  function create(o) {
+    var THREE = o.THREE, map = o.map, N = map.n, scene = o.scene, cx = o.cx, cz = o.cz;
+    var ncol = map.meta.ncol, nrow = map.meta.nrow, terr = map.cells.terrain, i;
+    var TX = sharedTextures(THREE), lite = o.quality() === "lite", motion = true;
+    var LV = null, hidden = new Uint8Array(N);
+    var slot = new Int32Array(N);
+    for (i = 0; i < N; i++) slot[i] = map.cells.row[i] * ncol + map.cells.col[i];
+    function grid4() { return new Float32Array(ncol * nrow * 4); }
+    function gtex(a) { return dataTex(THREE, a, ncol, nrow, { near: true, type: THREE.FloatType }); }
+    var aLand = grid4(), aTint = grid4(), aX = grid4(), aWx = grid4(), sA = [grid4(), grid4()], sB = [grid4(), grid4()];
+    for (i = 0; i < N; i++) { aLand[slot[i] * 4] = terr[i]; aX[slot[i] * 4] = 0.5; [0, 1].forEach(function (k) { sB[k][slot[i] * 4] = 0.7; }); }
+    var tLand = gtex(aLand), tTint = gtex(aTint), tX = gtex(aX), tWx = gtex(aWx), tA = [gtex(sA[0]), gtex(sA[1])], tB = [gtex(sB[0]), gtex(sB[1])];
+
+    var PADC = 2, RES = 8, X0 = -PADC, Z0 = -PADC, WW = ncol + 0.5 + PADC * 2, ZZ = nrow * SQ + PADC * 2;
+    var SW = Math.round(WW * RES), SH = Math.round(ZZ * RES), rect = new THREE.Vector4(X0, Z0, WW, ZZ);
+    var KR = 3, KW = Math.round(WW * KR), KH = Math.round(ZZ * KR), kCell = new Int32Array(KW * KH);
+    function cellOf(x, z) { var c = HM.worldToCell(x, z, 1); return map.cellAt(c.col, c.row); }
+    (function () { for (var y = 0; y < KH; y++) for (var x = 0; x < KW; x++) kCell[y * KW + x] = cellOf(X0 + (x + 0.5) / KR, Z0 + (y + 0.5) / KR); })();
+    function edt(mask, w, h) {   // mask 1 = 물체 → 물체까지 거리(칸 수 단위 px)
+      var INF = 1e9, f = new Float64Array(Math.max(w, h)), d = new Float64Array(Math.max(w, h)), v = new Int32Array(Math.max(w, h)), z = new Float64Array(Math.max(w, h) + 1), g = new Float32Array(w * h);
+      function one(n) {
+        var k = 0; v[0] = 0; z[0] = -INF; z[1] = INF;
+        for (var q = 1; q < n; q++) {
+          var s = ((f[q] + q * q) - (f[v[k]] + v[k] * v[k])) / (2 * q - 2 * v[k]);
+          while (s <= z[k]) { k--; s = ((f[q] + q * q) - (f[v[k]] + v[k] * v[k])) / (2 * q - 2 * v[k]); }
+          k++; v[k] = q; z[k] = s; z[k + 1] = INF;
+        }
+        k = 0;
+        for (q = 0; q < n; q++) { while (z[k + 1] < q) k++; d[q] = (q - v[k]) * (q - v[k]) + f[v[k]]; }
+      }
+      var x, y;
+      for (x = 0; x < w; x++) { for (y = 0; y < h; y++) f[y] = mask[y * w + x] ? 0 : 1e7; one(h); for (y = 0; y < h; y++) g[y * w + x] = d[y]; }
+      for (y = 0; y < h; y++) { for (x = 0; x < w; x++) f[x] = g[y * w + x]; one(w); for (x = 0; x < w; x++) g[y * w + x] = Math.sqrt(d[x]); }
+      return g;
+    }
+    function blur(a, w, h, r, times) {   // 상자 흐림(가로·세로)
+      var t = new Float32Array(a.length), x, y, s, k;
+      while (times--) {
+        for (y = 0; y < h; y++) { s = 0; for (k = -r; k <= r; k++) s += a[y * w + Math.max(0, Math.min(w - 1, k))]; for (x = 0; x < w; x++) { t[y * w + x] = s / (2 * r + 1); s += a[y * w + Math.min(w - 1, x + r + 1)] - a[y * w + Math.max(0, x - r)]; } }
+        for (x = 0; x < w; x++) { s = 0; for (k = -r; k <= r; k++) s += t[Math.max(0, Math.min(h - 1, k)) * w + x]; for (y = 0; y < h; y++) { a[y * w + x] = s / (2 * r + 1); s += t[Math.min(h - 1, y + r + 1) * w + x] - t[Math.max(0, y - r) * w + x]; } }
+      }
+      return a;
+    }
+    var shData = new Uint8Array(SW * SH * 4), sCell = new Int32Array(SW * SH), tShore;
+    (function () {
+      var land = new Uint8Array(SW * SH), sea = new Uint8Array(SW * SH), dp = new Float32Array(SW * SH), x, y, q, c;
+      for (y = 0; y < SH; y++) for (x = 0; x < SW; x++) { q = y * SW + x; c = sCell[q] = cellOf(X0 + (x + 0.5) / RES, Z0 + (y + 0.5) / RES); var ld = c >= 0 && terr[c] >= 2; land[q] = ld ? 1 : 0; sea[q] = ld ? 0 : 1; dp[q] = c < 0 || terr[c] === 0 ? 1 : ld ? 0.2 : 0; }
+      var ds = blur(edt(land, SW, SH), SW, SH, 1, 1), dl = blur(edt(sea, SW, SH), SW, SH, 1, 1);
+      blur(dp, SW, SH, 7, 2);
+      for (q = 0; q < SW * SH; q++) { shData[q * 4] = Math.min(255, ds[q] / RES / 3 * 255); shData[q * 4 + 1] = Math.min(255, dl[q] / RES / 1.5 * 255); shData[q * 4 + 3] = dp[q] * 255; }
+      tShore = dataTex(THREE, shData, SW, SH, {});
+    })();
+    function setTidal(tidal) {
+      var md = new Float32Array(SW * SH), near = nearestUnit(), q, c;
+      for (q = 0; q < SW * SH; q++) { c = sCell[q]; if (c >= 0 && terr[c] <= 1) md[q] = tidal[near[c]] ? 1 : 0; else if (c >= 0 && map.cells.unit[c] >= 0) md[q] = tidal[map.cells.unit[c]] ? 1 : 0; }
+      blur(md, SW, SH, 6, 2);
+      for (q = 0; q < SW * SH; q++) shData[q * 4 + 2] = md[q] * 255;
+      tShore.needsUpdate = true;
+    }
+    var nearU = null;
+    function nearestUnit() {
+      if (nearU) return nearU;
+      nearU = new Int16Array(N).fill(-1);
+      var q = [], h = 0, c, k, m, nb;
+      for (c = 0; c < N; c++) if (map.cells.unit[c] >= 0) { nearU[c] = map.cells.unit[c]; q.push(c); }
+      while (h < q.length) { c = q[h++]; nb = map.cellNeighbors(c); for (k = 0; k < 6; k++) { m = nb[k]; if (m >= 0 && nearU[m] < 0) { nearU[m] = nearU[c]; q.push(m); } } }
+      return nearU;
+    }
+    var kData = new Uint8Array(KW * KH * 4), tKnown = dataTex(THREE, kData, KW, KH, {}), kF = new Float32Array(KW * KH), kG = new Float32Array(KW * KH), kB = new Float32Array(KW * KH), kA = new Float32Array(KW * KH), kDirty = true, wxDirty = true;
+    function bakeKnown() {
+      kDirty = false;
+      var q, c;
+      if (LV) for (q = 0; q < kF.length; q++) { c = kCell[q]; if (c < 0 || terr[c] === 6) { kF[q] = 0; kG[q] = 0; } else { kF[q] = LV.known[c]; kG[q] = LV.wash[c]; } kB[q] = kF[q]; }
+      blur(kF, KW, KH, 1, 2); blur(kG, KW, KH, 2, 1); blur(kB, KW, KH, 4, 2);
+      if (wxDirty) { wxDirty = false; for (q = 0; q < kA.length; q++) { c = kCell[q]; kA[q] = c >= 0 ? wxCell[c] : 0; } blur(kA, KW, KH, 5, 3); }
+      for (q = 0; q < kF.length; q++) { kData[q * 4] = kF[q] * 255; kData[q * 4 + 1] = Math.min(1, kG[q]) * 255; kData[q * 4 + 2] = kB[q] * 255; kData[q * 4 + 3] = kA[q] * 255; }
+      tKnown.needsUpdate = true;
+    }
+    var wxCell = new Float32Array(N);
+
+    var RR = 9, RWd = Math.round((ncol + 1) * RR), RHt = Math.round((nrow * SQ + 1) * RR), rivRect = new THREE.Vector4(-0.5, -0.5, RWd / RR, RHt / RR);
+    var rData = new Uint8Array(RWd * RHt * 4), tRiver = dataTex(THREE, rData, RWd, RHt, {}), riverPts = [];
+    function setRivers(list) {
+      rData.fill(0); riverPts = [];
+      var best = new Float32Array(RWd * RHt).fill(9);
+      (list || []).forEach(function (r, ri) {
+        var P0 = r.pts.map(function (p) { var w = HM.lonlatToWorld(p[0], p[1], map.meta, 1); return [w.x, w.z]; });
+        var pe = P0[P0.length - 1], pq = P0[P0.length - 2], ul = Math.hypot(pe[0] - pq[0], pe[1] - pq[1]) || 1, ux = (pe[0] - pq[0]) / ul, uz = (pe[1] - pq[1]) / ul;
+        if (r.name !== "북한강") for (var g0 = 0; g0 < 12; g0++) { var cc = cellOf(pe[0], pe[1]); if (cc < 0 || terr[cc] <= 1) break; pe = [pe[0] + ux * 0.25, pe[1] + uz * 0.25]; P0[P0.length - 1] = pe; }
+        var D = curve(P0, 14), Q = [], s = 0, k;
+        for (k = 0; k < D.length; k++) {
+          var a = D[Math.max(0, k - 1)], b = D[Math.min(D.length - 1, k + 1)], dx = b[0] - a[0], dz = b[1] - a[1], l = Math.hypot(dx, dz) || 1;
+          if (k) s += Math.hypot(D[k][0] - D[k - 1][0], D[k][1] - D[k - 1][1]);
+          var env = Math.min(1, k / 8, (D.length - 1 - k) / 8), m = (Math.sin(s * 1.9 + ri * 2.1) * 0.16 + Math.sin(s * 4.3 + ri) * 0.06) * env;
+          Q.push([D[k][0] - dz / l * m, D[k][1] + dx / l * m]);
+        }
+        var len = 0, S = [0];
+        for (k = 1; k < Q.length; k++) { len += Math.hypot(Q[k][0] - Q[k - 1][0], Q[k][1] - Q[k - 1][1]); S.push(len); }
+        riverPts.push({ name: r.name, pts: Q, s: S, len: len });
+        for (k = 0; k < Q.length - 1; k++) {
+          var p = Q[k], q = Q[k + 1], ex = q[0] - p[0], ez = q[1] - p[1], el = ex * ex + ez * ez || 1e-6, eL = Math.sqrt(el);
+          var x0 = Math.floor((Math.min(p[0], q[0]) - 0.7 + 0.5) * RR), x1 = Math.ceil((Math.max(p[0], q[0]) + 0.7 + 0.5) * RR), y0 = Math.floor((Math.min(p[1], q[1]) - 0.7 + 0.5) * RR), y1 = Math.ceil((Math.max(p[1], q[1]) + 0.7 + 0.5) * RR);
+          for (var y = Math.max(0, y0); y < Math.min(RHt, y1); y++) for (var x = Math.max(0, x0); x < Math.min(RWd, x1); x++) {
+            var wx = (x + 0.5) / RR - 0.5, wz = (y + 0.5) / RR - 0.5, t = clamp01(((wx - p[0]) * ex + (wz - p[1]) * ez) / el), ox = wx - p[0] - ex * t, oz = wz - p[1] - ez * t, d = Math.hypot(ox, oz);
+            var ss = S[k] + eL * t, hw = (0.055 + 0.115 * Math.pow(ss / Math.max(1, len), 0.8)) * (r.name === "한강" || r.name === "낙동강" ? 1.25 : 1), key = d - hw, qi = y * RWd + x;
+            if (d > 0.7 || key >= best[qi]) continue;
+            best[qi] = key;
+            var ph = ss * Math.PI;   // 2칸마다 한 바퀴
+            rData[qi * 4] = (0.5 + 0.5 * Math.cos(ph)) * 255; rData[qi * 4 + 1] = (0.5 + 0.5 * Math.sin(ph)) * 255; rData[qi * 4 + 2] = clamp01(1 - d / 0.8) * 255; rData[qi * 4 + 3] = hw * 255;
+          }
+        }
+      });
+      tRiver.needsUpdate = true;
+    }
+
+    var U = {
+      uFlat: { value: 0 }, tLand: { value: tLand }, tTint: { value: tTint }, tX: { value: tX }, tWx: { value: tWx }, tSa0: { value: tA[0] }, tSa1: { value: tA[1] }, tSb0: { value: tB[0] }, tSb1: { value: tB[1] },
+      tNoise: { value: TX.noise }, tField: { value: TX.field }, tCrown: { value: TX.crown }, tRiver: { value: tRiver }, uRivRect: { value: rivRect }, uGrid: { value: new THREE.Vector2(ncol, nrow) },
+      uT: { value: 0 }, uSeaT: { value: 1 }, uWxK: { value: 0 }, uShade: { value: 1 }, uFlood: { value: 0 }, uNear: { value: 1 }, uWind: { value: 1 },
+    };
+    var W3 = function (c) { return new THREE.Vector3(c[0], c[1], c[2]); };
+    var SU = {
+      tShore: { value: tShore }, tKnown: { value: tKnown }, tNoise: U.tNoise, tWave: { value: TX.wave }, uShRect: { value: rect }, uT: U.uT, uShade: U.uShade,
+      uShal: { value: W3(L3(0.30, 0.68, 0.66)) }, uMid: { value: W3(L3(0.13, 0.48, 0.58)) }, uDeep: { value: W3(L3(0.06, 0.25, 0.42)) }, uSky: { value: W3(L3(0.72, 0.84, 0.90)) }, uSunC: { value: W3([1, 0.93, 0.78]) }, uSunD: { value: W3([-0.5, 0.77, -0.4]) },
+      uWindy: { value: 0 }, uDimK: { value: 0 }, uTide: { value: 1 }, uRed: { value: 0 }, uGridK: { value: 0.32 }, uPx: { value: 0.02 }, uTy: { value: new THREE.Vector4(0, 0, 1, 0) },
+    };
+
+    var midX = X0 + WW / 2, midZ = Z0 + ZZ / 2, SP = Math.max(WW, ZZ) * 5;
+    var seaMat = new THREE.ShaderMaterial({ uniforms: SU, vertexShader: SEA_VS, fragmentShader: SEA_FS, extensions: { derivatives: true } });
+    var seaMesh = new THREE.Mesh(new THREE.PlaneGeometry(SP, SP).rotateX(-Math.PI / 2).translate(midX, SEA_Y, midZ), seaMat);
+    seaMesh.frustumCulled = false; seaMesh.renderOrder = -1;
+    scene.add(seaMesh);
+
+    var glyphMesh = null;
+    function instQuad(n, attrs) {
+      var b = new THREE.PlaneGeometry(1, 1), g = new THREE.InstancedBufferGeometry();
+      g.index = b.index; g.setAttribute("position", b.attributes.position); g.setAttribute("uv", b.attributes.uv);
+      for (var k in attrs) g.setAttribute(k, new THREE.InstancedBufferAttribute(attrs[k], 4));
+      g.instanceCount = n;
+      return g;
+    }
+    (function () {
+      var L = [];
+      function put(x, z, w, h, ix, dx, dz, o) { L.push([x, z, w, h, (ix % 4) / 4, 1 - (Math.floor(ix / 4) + 1) / 4, dx == null ? 1 : dx, dz || 0, o || z + h * 0.42]); }
+      var EL = map.cells.elev, cand = [], sel = [], c, k;
+      for (c = 0; c < N; c++) {
+        if (terr[c] < 3 || terr[c] > 5) continue;
+        var sum = 0, cnt = 0;
+        map.cellNeighbors(c).forEach(function (n1) { if (n1 < 0) return; map.cellNeighbors(n1).forEach(function (n2) { if (n2 >= 0) { sum += terr[n2] < 2 || terr[n2] > 5 ? 0 : EL[n2]; cnt++; } }); });
+        cand.push([c, EL[c] - sum / Math.max(1, cnt), EL[c] + h1(c + 0.7) * 26]);
+      }
+      cand.sort(function (a, b) { return b[2] - a[2]; });
+      cand.forEach(function (q) {
+        var c1 = q[0], t = terr[c1], ridge = q[1] > 3.5, sp = t === 5 ? (ridge ? 0.82 : 1.30) : t === 4 ? (ridge ? 1.0 : 1.9) : 3.0;
+        var x = cx[c1] + (h1(c1 + 3) - 0.5) * 0.7, z = cz[c1] + (h1(c1 + 13) - 0.5) * 0.7;
+        for (k = 0; k < sel.length; k++) if (Math.hypot(sel[k].x - x, (sel[k].z - z) * 1.25) < sp) return;
+        sel.push({ x: x, z: z, e: q[2], t: t, c: c1, ridge: ridge });
+      });
+      sel.forEach(function (p, n) {
+        var r1 = h1(p.c + 5), r2 = h1(p.c + 9), big = clamp01((p.e - 60) / 150), best = null, bd = p.t === 5 ? 1.7 : 1.9;
+        for (k = 0; k < n; k++) { var d = Math.hypot(sel[k].x - p.x, sel[k].z - p.z); if (d < bd && sel[k].t >= 4) { bd = d; best = sel[k]; } }
+        if (best && p.t >= 4) { var ax = p.x, az = p.z, bx = best.x, bz = best.z; if (bx < ax) { ax = best.x; az = best.z; bx = p.x; bz = p.z; } put((ax + bx) / 2, (az + bz) / 2 + 0.12, bd * 1.05, 0.42 + 0.26 * big, 12 + Math.floor(r1 * 4), (bx - ax) / bd, (bz - az) / bd, -50 + (az + bz) / 2); }
+        var S0 = p.t === 5 ? 1.85 + big * 1.35 + r1 * 0.6 : p.t === 4 ? 1.35 + r1 * 0.95 : 1.25 + r1 * 0.6;
+        put(p.x, p.z - 0.15, S0 * (r2 < 0.5 ? -1 : 1), S0 * (p.t === 5 ? 1.12 + r2 * 0.32 : 1.05 + r2 * 0.25), p.t === 5 ? (r2 < 0.78 ? Math.floor(r1 * 4) : 4 + Math.floor(r1 * 4)) : p.t === 4 ? (r1 < 0.2 ? Math.floor(r2 * 4) : 4 + Math.floor(r2 * 4)) : 8 + (r1 < 0.5 ? 0 : 1));
+      });
+      [[125.55, 36.6, 10, 2.8], [130.15, 36.35, 11, 4.2], [128.3, 34.0, 10, 2.8], [129.85, 38.2, 10, 2.8], [125.05, 34.9, 11, 3.6]].forEach(function (d) { var w = HM.lonlatToWorld(d[0], d[1], map.meta, 1); put(w.x, w.z, d[3], d[3] * 1.25, d[2]); });
+      L.sort(function (a, b) { return a[8] - b[8]; });
+      var aG = new Float32Array(L.length * 4), aU = new Float32Array(L.length * 4), aD = new Float32Array(L.length * 4);
+      L.forEach(function (e, k) { aG.set(e.slice(0, 4), k * 4); aU.set([e[4], e[5], 0.25, 0.25], k * 4); aD.set([e[6], e[7], 0, 0], k * 4); });
+      glyphMesh = new THREE.Mesh(instQuad(L.length, { aG: aG, aU: aU, aD: aD }), new THREE.ShaderMaterial({ transparent: true, depthWrite: false, side: THREE.DoubleSide, uniforms: { tMap: { value: TX.glyph }, tKnown: SU.tKnown, uPx: SU.uPx, uShRect: SU.uShRect, uDimK: SU.uDimK, uY: { value: SEA_Y + 0.006 } }, vertexShader: GLYPH_VS, fragmentShader: GLYPH_FS }));
+      glyphMesh.frustumCulled = false; glyphMesh.renderOrder = -1;
+      scene.add(glyphMesh);
+    })();
+
+    var cloudG = new THREE.Group(), CLU = { uStorm: { value: W3([0.10, 0.12, 0.15]) }, uStormK: { value: 0 }, uCol: { value: W3(L3(0.98, 0.965, 0.93)) } };
+    [[0.62, 0, 0.72], [0.95, 1, 0.60], [1.35, 2, 0.46]].forEach(function (l) {
+      var m = new THREE.Mesh(new THREE.PlaneGeometry(WW + 30, ZZ + 30).rotateX(-Math.PI / 2).translate(midX, l[0], midZ), new THREE.ShaderMaterial({ transparent: true, depthWrite: false,
+        uniforms: { tNoise: U.tNoise, tKnown: SU.tKnown, uShRect: SU.uShRect, uT: U.uT, uLay: { value: l[1] }, uCol: CLU.uCol, uK: { value: l[2] }, uStorm: CLU.uStorm, uStormK: { value: 0 }, uFar: { value: 0 } }, vertexShader: SEA_VS, fragmentShader: CLOUD_FS }));
+      m.frustumCulled = false; m.renderOrder = 6; cloudG.add(m);
+    });
+    var stormMesh = new THREE.Mesh(new THREE.PlaneGeometry(WW + 6, ZZ + 6).rotateX(-Math.PI / 2).translate(midX, 3.5, midZ), new THREE.ShaderMaterial({ transparent: true, depthWrite: false,
+      uniforms: { tNoise: U.tNoise, tKnown: SU.tKnown, uShRect: SU.uShRect, uT: U.uT, uLay: { value: 3 }, uCol: CLU.uCol, uK: { value: 0 }, uStorm: CLU.uStorm, uStormK: CLU.uStormK, uFar: { value: 0 } }, vertexShader: SEA_VS, fragmentShader: CLOUD_FS }));
+    stormMesh.frustumCulled = false; stormMesh.renderOrder = 8; stormMesh.visible = false;
+    scene.add(cloudG, stormMesh);
+
+    function propMat(kind) {
+      var m = new THREE.MeshLambertMaterial({ color: 0xffffff, flatShading: false });
+      m.customProgramCacheKey = function () { return "amb-" + kind; };   // r128: onBeforeCompile 글자가 같으면 셰이더를 나눠 쓰므로 종류를 열쇠에
+      m.onBeforeCompile = function (sh) {
+        ["tLand", "tSa0", "tSa1", "tSb0", "tSb1", "tX", "tWx", "uGrid", "uSeaT", "uWxK", "uT", "uWind", "tCrown", "tNoise"].forEach(function (k) { sh.uniforms[k] = U[k]; });
+        sh.vertexShader = "attribute vec4 aI; attribute float aUp; " + (kind === "peak" ? "" : "attribute float aTrunk; ") + GRADE_GL + "uniform float uT; uniform float uWind; varying float vUpp; varying vec2 vPw; varying float vSn; varying vec2 vFo; varying float vLit;\n" + SEASON_VS +
+          sh.vertexShader.replace("#include <begin_vertex>", "#include <begin_vertex>\n" +
+            (kind === "peak" ? "" : " float swy = (sin(uT * 1.5 + aI.x * 1.3 + aI.y * 0.8) + 0.5 * sin(uT * 2.9 + aI.x * 4.0)) * 0.10 * uWind * position.y; transformed.x += swy; transformed.z += swy * 0.35;\n") +
+            (kind === "leaf" ? " float bareK = (1.0 - smoothstep(0.05, 0.30, SB.r)) * (1.0 - SA.g); if (aTrunk < 0.5) { vec3 cc = vec3(0.0, 0.19, 0.0); transformed.xyz = mix(transformed.xyz, cc + (transformed.xyz - cc) * 0.80, bareK); }\n" : ""))
+          .replace("#include <color_vertex>", "#include <color_vertex>\n vec4 SA, SB, SX, SL, SWx; seasonAt(aI.xy, SA, SB, SX, SL, SWx);\n vUpp = aUp; vPw = (instanceMatrix * vec4(position, 1.0)).xz; vSn = 0.0; vFo = vec2(0.0); vec3 wn = normalize(mat3(instanceMatrix) * normal); vLit = clamp(dot(wn, vec3(-0.62, 0.35, -0.50)) * 1.2 + 0.5, 0.0, 1.0); vec3 kc; {\n float rn = aI.z, r2 = aI.w; float lush = SB.r * (1.0 - SWx.r * 0.6); float up = wn.y;\n" +
+            (kind === "pine" ? " kc = mix(vec3(0.030, 0.125, 0.060), vec3(0.055, 0.190, 0.075), rn); kc = mix(kc, vec3(0.10, 0.23, 0.06), 0.35 * r2); kc *= 0.62 + 0.62 * aUp; float cov = smoothstep(0.06, 0.40, SA.r * 1.02 - 0.34 * r2 - 0.66 * (1.0 - aUp)) * 0.92; kc = mix(kc, vec3(0.87, 0.89, 0.90), cov); if (aTrunk > 0.5) kc = vec3(0.085, 0.045, 0.025);\n"
+              : kind === "leaf" ? (" vec3 g1 = mix(mix(" + G("bare") + " * 0.8, " + G("leafS") + ", clamp(lush * 2.0, 0.0, 1.0)), " + G("leaf") + ", clamp(lush * 2.0 - 1.0, 0.0, 1.0)); float hq = rn * 0.45 + texture2D(tNoise, aI.xy * 0.19 + 0.4).r * 0.62; vec3 au = hq < 0.44 ? " + G("red") + " : (hq < 0.64 ? " + G("orange") + " : " + G("yellow") + "); kc = mix(g1, au, smoothstep(-0.1, 0.12, SA.g * 1.15 - r2 * 0.9)); kc = mix(kc, mix(" + G("pink") + ", " + G("azalea") + ", step(0.82, rn)), step(r2, SA.b * mix(0.85, 0.25, SB.b)));\n" +
+                " kc *= 0.58 + 0.66 * aUp; float cov = smoothstep(0.10, 0.42, SA.r * 1.02 - 0.34 * rn - 1.0 * (1.0 - aUp)) * 0.8; kc = mix(kc, vec3(0.88, 0.90, 0.91), cov); if (aTrunk > 0.5) kc = vec3(0.11, 0.065, 0.04);\n")
+                : (" vec3 fo = mix(mix(" + G("bare") + ", " + G("leafS") + ", clamp(lush * 2.0, 0.0, 1.0)), " + G("leaf") + ", clamp(lush * 2.0 - 1.0, 0.0, 1.0)); fo = mix(fo, mix(" + G("red") + ", " + G("orange") + ", fract(rn * 5.0 + aUp * 3.0)), SA.g * 0.30); fo = mix(fo, " + G("ever") + ", 0.45);\n" +
+                " kc = mix(fo * 0.9, " + G("rock") + " * (0.72 + 0.3 * rn), smoothstep(0.46, 0.80, aUp + 0.30 * (0.62 - up))); vSn = SA.r * 1.02 - 0.46 * (1.0 - aUp) - 1.12 * (1.0 - up); vFo = vec2(SA.g * (1.0 - SL.a), lush);\n")) +
+            " kc = mix(kc, vec3(0.03, 0.022, 0.018), SWx.g * step(rn, 0.6) * 0.8); float lm = dot(kc, vec3(0.2126, 0.7152, 0.0722)); kc = mix(kc, mix(mix(vec3(lm), kc, 0.3), " + G("paper") + " * (0.55 + 0.75 * sqrt(lm)), 0.55), SL.a); kc = grade(kc); kc *= 1.0 + 0.42 * relief(aI.xy) * step(3.5, SL.r) * (1.0 - 0.5 * SL.a); }\n vColor.rgb = kc;\n");
+        sh.fragmentShader = "varying float vUpp; varying vec2 vPw; varying float vSn; varying vec2 vFo; varying float vLit; uniform sampler2D tCrown;\n" + GRADE_GL + sh.fragmentShader.replace("#include <color_fragment>", "#include <color_fragment>\n" +
+          (kind === "peak" ? " { vec4 cr = texture2D(tCrown, vPw / 3.0 + vUpp * 0.21); diffuseColor.rgb *= mix(0.62 + 0.72 * cr.b, 0.88 + 0.24 * cr.g, smoothstep(0.35, 0.7, vUpp)); float lw = 1.0 - smoothstep(0.42, 0.68, vUpp + (cr.g - 0.5) * 0.2); vec3 ac = cr.g < 0.34 ? " + G("red") + " : (cr.g < 0.62 ? " + G("orange") + " : " + G("yellow") + "); diffuseColor.rgb = mix(diffuseColor.rgb, grade(ac) * (0.55 + 0.75 * cr.b), lw * step(cr.a, vFo.x * 0.62));\n" +
+          " diffuseColor.rgb = mix(diffuseColor.rgb, mix(vec3(0.50, 0.56, 0.66), vec3(0.90, 0.905, 0.90), vLit), smoothstep(-0.02, 0.10, vSn + (cr.b - 0.5) * 0.34)); diffuseColor.rgb *= mix(0.70, 1.10, vLit); }\n" : ""));
+      };
+      return m;
+    }
+    var SPEC = [{ k: "pine", geo: pineGeo(THREE) }, { k: "leaf", geo: leafGeo(THREE) }, { k: "peak", geo: peakGeo(THREE, 5) }, { k: "peak", geo: peakGeo(THREE, 18) }, { k: "peak", geo: peakGeo(THREE, 42) }];
+    var mats = { pine: propMat("pine"), leaf: propMat("leaf"), peak: propMat("peak") };
+    SPEC.forEach(function (s) { s.list = []; s.mesh = null; });
+    function hash(n) { var x = Math.sin(n * 91.3458 + 17.17) * 47453.5453; return x - Math.floor(x); }
+    function plan(houseSet) {
+      SPEC.forEach(function (s) { s.list = []; });
+      for (var c = 0; c < N; c++) {
+        var t = terr[c];
+        if (t < 2 || t > 5) continue;
+        if (t === 5) {
+          var e = map.cells.elev[c], sc = (0.78 + Math.min(1, (e - 105) / 80) * 0.62) * (0.82 + hash(c + 63) * 0.42), v = 2 + Math.floor(hash(c + 77) * 3);
+          SPEC[v].list.push({ cell: c, dx: (hash(c) - 0.5) * 0.12, dz: (hash(c + 3) - 0.5) * 0.12, s: sc, rot: hash(c + 9) * 6.28, r: hash(c + 41), r2: hash(c + 43), peak: true });
+        }
+        if (houseSet && houseSet.has(c)) continue;
+        var pr = [0.17, 0.80, 0.98, 0.75][t - 2], mn = [1, 2, 4, 2][t - 2], mx = [3, 5, 7, 4][t - 2], n = hash(c) < pr ? mn + Math.floor(hash(c + 7) * (mx - mn + 1)) : 0;
+        if (lite) n = t === 4 ? 1 : 0;
+        var a0 = hash(c * 3) * 6.2832, pinep = [0.35, 0.40, 0.55, 0.75][t - 2];
+        for (var q = 0; q < n; q++) {
+          var ang = a0 + (q / n) * 6.2832 + (hash(c * 5 + q) - 0.5) * 0.9, dd = n === 1 ? hash(c + q * 13) * 0.14 : q === 0 && n >= 4 ? hash(c + 31) * 0.06 : 0.20 + hash(c + q * 5) * 0.19;
+          if (t === 5) dd = 0.36 + hash(c + q * 5) * 0.08;
+          var sz = (0.92 + hash(c + q * 17) * 0.50) * (t === 5 ? 0.72 : t === 4 ? 1.08 : 0.95); if (lite) sz *= 1.6;
+          SPEC[hash(c * 9 + q * 3.3) < pinep ? 0 : 1].list.push({ cell: c, dx: Math.cos(ang) * dd, dz: Math.sin(ang) * dd, s: sz, rot: hash(c + q) * 6.28, r: hash(c * 7 + q), r2: hash(c * 13 + q * 2) });
+        }
+      }
+      SPEC.forEach(function (s) {
+        if (s.mesh) scene.remove(s.mesh);
+        var L = s.list.length, g = s.geo.clone(), aI = new Float32Array(Math.max(1, L) * 4);
+        s.list.forEach(function (e, k) { aI.set([cx[e.cell], cz[e.cell], e.r, e.r2], k * 4); });
+        g.setAttribute("aI", new THREE.InstancedBufferAttribute(aI, 4));
+        s.mesh = new THREE.InstancedMesh(g, mats[s.k], Math.max(1, L));
+        s.mesh.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(Math.max(1, L) * 3).fill(1), 3);
+        s.mesh.count = L; s.mesh.castShadow = true; s.mesh.receiveShadow = s.k === "peak"; s.mesh.frustumCulled = false;
+        scene.add(s.mesh);
+      });
+    }
+    var tM = new THREE.Matrix4(), tQ = new THREE.Quaternion(), tS = new THREE.Vector3(), tP = new THREE.Vector3(), UP = new THREE.Vector3(0, 1, 0);
+    function layout(V, set, PM) {
+      SPEC.forEach(function (s) {
+        if (!s.mesh) return;
+        for (var k = 0; k < s.list.length; k++) {
+          var e = s.list[k], c = e.cell;
+          if (set && !set.has(c)) continue;
+          var vis = (e.peak ? V.prop[c] : PM && PM.has(c) ? 0 : V.prop[c]) * (V.flat && V.tree ? V.tree[c] : 1), sc = e.s * vis;
+          tP.set(cx[c] + e.dx, V.height[c] - (e.peak ? 0.03 : 0.01), cz[c] + e.dz); tQ.setFromAxisAngle(UP, e.rot); tS.set(sc, sc, sc);
+          tM.compose(tP, tQ, tS); s.mesh.setMatrixAt(k, tM);
+        }
+        s.mesh.instanceMatrix.needsUpdate = true;
+      });
+    }
+
+    var birds = null;
+    function buildBirds(kind) {
+      if (birds) { scene.remove(birds); birds.geometry.dispose(); birds.material.dispose(); birds = null; }
+      if (lite || !motion) return;
+      var fl = kind === "geese"
+        ? [[126.55, 36.0, 7, -0.05, 2.9, 15, 1.7], [126.7, 34.7, 6, 0.055, 2.8, 13, 1.6], [128.6, 35.4, 7, 0.045, 3.0, 13, 1.7], [126.9, 37.4, 6, 0.05, 3.1, 11, 1.7]]
+        : [[126.45, 37.35, 2.6, 0.12, 1.5, 7, 1], [129.25, 37.3, 3.0, -0.10, 1.6, 6, 1], [129.35, 35.6, 2.6, 0.11, 1.5, 7, 1], [127.7, 34.55, 3.0, -0.10, 1.4, 8, 1], [126.2, 35.4, 2.8, 0.11, 1.4, 7, 1], [126.5, 33.05, 2.4, 0.12, 1.4, 6, 1], [126.2, 36.6, 2.6, -0.11, 1.4, 6, 1]];
+      var B = [], Cc = [];
+      fl.forEach(function (f, fi) {
+        var w = HM.lonlatToWorld(f[0], f[1], map.meta, 1), ph = h1(fi + 3) * 6.28;
+        for (var k = 0; k < f[5]; k++) {
+          var sd = k % 2 ? 1 : -1, rk = Math.ceil(k / 2);
+          B.push(w.x, w.z, f[2], f[3]);
+          if (kind === "geese") Cc.push(rk * 0.34, sd * rk * 0.26, ph, f[4]); else Cc.push((h1(k * 3 + fi) - 0.5) * 1.8, (h1(k * 7 + fi) - 0.5) * 1.6, ph + h1(k + fi) * 0.4, f[4] + h1(k * 11) * 0.5);
+        }
+      });
+      var g = new THREE.InstancedBufferGeometry(), z = kind === "geese" ? 0.60 : 0.72, p = [0, 0, -0.045, 0, 0, 0.05, -0.15, 0, -0.03, 0, 0, 0.05, 0, 0, -0.045, 0.15, 0, -0.03].map(function (v) { return v * z; });
+      g.setAttribute("position", new THREE.Float32BufferAttribute(p, 3));
+      g.setAttribute("aB", new THREE.InstancedBufferAttribute(new Float32Array(B), 4)); g.setAttribute("aC", new THREE.InstancedBufferAttribute(new Float32Array(Cc), 4));
+      g.instanceCount = B.length / 4;
+      birds = new THREE.Mesh(g, new THREE.ShaderMaterial({ side: THREE.DoubleSide, transparent: true, depthWrite: false, uniforms: { uT: U.uT, uA: { value: kind === "geese" ? 0.55 : 0.9 }, uCol: { value: W3(kind === "geese" ? L3(0.40, 0.37, 0.36) : L3(0.98, 0.98, 0.97)) } }, vertexShader: BIRD_VS, fragmentShader: BIRD_FS }));
+      birds.frustumCulled = false; birds.renderOrder = 7; birds.visible = !flat;
+      scene.add(birds);
+    }
+
+    var emit = {};   // 이름 → {mesh, k, to}
+    var PK = {
+      rain: { kind: 0, size: 1, c: [[0.80, 0.88, 0.95], [0.80, 0.88, 0.95], [0.95, 0.98, 1]] }, splash: { kind: 5, size: 0.17, c: [[0.85, 0.93, 0.97], [0.85, 0.93, 0.97], [1, 1, 1]] },
+      snow: { kind: 1, size: 0.10, c: [[1, 1, 1], [0.95, 0.97, 1], [1, 1, 1]] }, petal: { kind: 2, size: 0.085, c: [[0.99, 0.80, 0.86], [0.97, 0.66, 0.77], [1, 0.95, 0.96]] },
+      canola: { kind: 2, size: 0.07, c: [[1, 0.88, 0.25], [1, 0.93, 0.5], [1, 0.8, 0.2]] }, leaf: { kind: 2, size: 0.095, c: [[0.85, 0.27, 0.12], [0.93, 0.55, 0.15], [0.97, 0.80, 0.28]] },
+      smoke: { kind: 3, size: 0.62, c: [[0.34, 0.31, 0.29], [0.66, 0.64, 0.62], [0.95, 0.45, 0.14]] }, fire: { kind: 4, size: 0.24, c: [[1.0, 0.86, 0.42], [0.95, 0.35, 0.08], [1.0, 0.70, 0.20]] },
+      dust: { kind: 2, size: 0.05, c: [[0.80, 0.66, 0.42], [0.86, 0.72, 0.48], [0.74, 0.60, 0.38]] },
+    };
+    function setEmit(name, cells, n, k) {
+      var old = emit[name];
+      if (!cells || !cells.length || !n || lite || !motion) { if (old) old.to = 0; return; }
+      if (old) { scene.remove(old.mesh); old.mesh.geometry.dispose(); old.mesh.material.dispose(); }
+      var aP = new Float32Array(n * 4), aR = new Float32Array(n * 4), D = PK[name], r = rngOf(name.length * 77 + 13);
+      for (var q = 0; q < n; q++) {
+        var c = cells[Math.floor(r() * cells.length)], a = r() * 6.2832, d = Math.sqrt(r()) * 0.5 + (name === "snow" || name === "rain" ? Math.pow(r(), 3) * 1.8 : 0);
+        var y = LV ? (terr[c] <= 1 ? SEA_Y : LV.height[c]) : 0.5;
+        aP.set([cx[c] + Math.cos(a) * d, y, cz[c] + Math.sin(a) * d, (0.7 + r() * 0.6) * (d > 0.9 ? 0.7 : 1)], q * 4); aR.set([r(), r(), r(), r()], q * 4);
+      }
+      var m = new THREE.Mesh(instQuad(n, { aP: aP, aR: aR }), new THREE.ShaderMaterial({ transparent: true, depthWrite: false, side: THREE.DoubleSide, defines: { KIND: D.kind },
+        uniforms: { uT: U.uT, uK: { value: old ? old.k : 0 }, uSize: { value: D.size }, uC1: { value: W3(L3.apply(0, D.c[0])) }, uC2: { value: W3(L3.apply(0, D.c[1])) }, uC3: { value: W3(L3.apply(0, D.c[2])) } }, vertexShader: PART_VS, fragmentShader: PART_FS }));
+      m.frustumCulled = false; m.renderOrder = name === "splash" ? 3 : 7;
+      scene.add(m);
+      emit[name] = { mesh: m, k: old ? old.k : 0, to: k == null ? 1 : k, cells: cells.length };
+    }
+
+    var tyMesh = null, tyK = 0, tyTo = 0, tyAt = null, tyR = 11.5;
+    function buildTyphoon() {
+      tyMesh = new THREE.Mesh(new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2), new THREE.ShaderMaterial({ transparent: true, depthWrite: false, uniforms: { uT: U.uT, uK: { value: 0 }, tNoise: U.tNoise }, vertexShader: "varying vec2 vUv; void main(){ vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }", fragmentShader: TY_FS }));
+      tyMesh.frustumCulled = false; tyMesh.renderOrder = 9; tyMesh.visible = false;
+      scene.add(tyMesh);
+    }
+    buildTyphoon();
+
+    var LOOK0 = { sun: [1, 0.93, 0.80], sunK: 1.04, sky: [0.93, 0.96, 1.0], ground: [0.52, 0.60, 0.48], hemiK: 0.60, shal: [0.30, 0.70, 0.67], mid: [0.12, 0.49, 0.59], deep: [0.055, 0.25, 0.43], refl: [0.74, 0.86, 0.92], wind: 0.1, shade: 1 };
+    var look = LOOK0, lookFrom = LOOK0, lookNow = LOOK0, seaAnim = null, S1 = null, wx = null, wxK = 0, wxTo = 0, WXL = null, pend = null;
+    function lerpLook(a, b, t) { var o2 = {}; for (var k in b) o2[k] = Array.isArray(b[k]) ? b[k].map(function (v, q) { return a[k][q] + (v - a[k][q]) * t; }) : a[k] + (b[k] - a[k]) * t; return o2; }
+    function applyLook() {
+      var l = lookNow, d = wxK * (WXL ? WXL.dark : 0);
+      var th = o.lights;
+      th.sun.color.setRGB(l.sun[0], l.sun[1], l.sun[2]); th.sun.intensity = l.sunK * (1 - d * 0.42);
+      th.hemi.color.setRGB(l.sky[0], l.sky[1], l.sky[2]); th.hemi.groundColor.setRGB(l.ground[0], l.ground[1], l.ground[2]); th.hemi.intensity = l.hemiK * (1 - d * 0.12);
+      SU.uShal.value.set.apply(SU.uShal.value, L3.apply(0, l.shal)); SU.uMid.value.set.apply(SU.uMid.value, L3.apply(0, l.mid)); SU.uDeep.value.set.apply(SU.uDeep.value, L3.apply(0, l.deep)); SU.uSky.value.set.apply(SU.uSky.value, L3.apply(0, l.refl));
+      SU.uSunC.value.set(l.sun[0], l.sun[1], l.sun[2]).multiplyScalar(1 - d * 0.7);
+      SU.uWindy.value = Math.min(1, l.wind + wxK * (WXL ? WXL.wind : 0)); U.uWind.value = 0.7 + l.wind * 1.2 + wxK * (WXL ? WXL.wind : 0) * 3.2;
+      U.uShade.value = l.shade;
+    }
+    function setSeason(S, ms) {
+      S1 = S;
+      if (o.quality() === "lite" || !motion || K.reducedMotion()) ms = 0;
+      if (seaAnim) U.uSeaT.value = 1;
+      sA[0].set(sA[1]); sB[0].set(sB[1]);
+      for (var c = 0; c < N; c++) for (var k = 0; k < 4; k++) { sA[1][slot[c] * 4 + k] = S.a[c * 4 + k]; sB[1][slot[c] * 4 + k] = S.b[c * 4 + k]; }
+      for (c = 0; c < N; c++) { aX[slot[c] * 4] = S.order ? S.order[c] : 0.5; aX[slot[c] * 4 + 1] = S.farm ? S.farm[c] : 0.5; }
+      if (!ms) { sA[0].set(sA[1]); sB[0].set(sB[1]); }
+      [tA[0], tA[1], tB[0], tB[1], tX].forEach(function (t) { t.needsUpdate = true; });
+      lookFrom = lookNow; look = Object.assign({}, LOOK0, S.look || {});
+      if (ms) { seaAnim = { t0: K.now(), ms: ms }; U.uSeaT.value = 0; } else { seaAnim = null; U.uSeaT.value = 1; lookNow = look; }
+      applyLook();
+      buildBirds(S.id === "winter" ? "geese" : "gull");
+      seasonParticles();
+      o.invalidate();
+    }
+    var spT = 0;
+    function seasonParticles() {
+      if (!S1 || !LV) return;
+      var sn = [], pe = [], cn = [], lf = [];
+      for (var c = 0; c < N; c++) {
+        if (LV.prop[c] < 0.6 || LV.wash[c] > 0.1 || terr[c] < 2 || terr[c] > 5) continue;
+        if (S1.a[c * 4] > 0.72) sn.push(c);
+        if (S1.a[c * 4 + 2] > 0.35) (S1.b[c * 4 + 2] > 0.5 ? cn : pe).push(c);
+        if (S1.a[c * 4 + 1] > 0.45 && terr[c] >= 3) lf.push(c);
+      }
+      function n(l, d, mx) { return Math.min(mx, Math.round(l.length * d)); }
+      setEmit("snow", wx && wx.kind === "snow" ? wxCells(true) : sn, wx && wx.kind === "snow" ? Math.min(3800, wxCells(true).length * 30) : n(sn, 5, 1500), wx && wx.kind === "snow" ? 1 : 0.85);
+      setEmit("petal", pe, n(pe, 1.5, 900)); setEmit("canola", cn, n(cn, 1.5, 160)); setEmit("leaf", lf, n(lf, 1.3, 900));
+    }
+    function wxCells(landOnly) {
+      var out = []; if (!wx) return out;
+      wx.units.forEach(function (u) { var cs = map.unitCells[u]; for (var k = 0; k < cs.length; k++) if (!LV || LV.known[cs[k]] > 0.5) out.push(cs[k]); });
+      if (!landOnly) { var inU = {}; wx.units.forEach(function (u) { inU[u] = 1; }); var nu = nearestUnit(); for (var c = 0; c < N; c++) if (terr[c] === 1 && inU[nu[c]] && (!LV || LV.known[c] > 0.5)) out.push(c); }
+      return out;
+    }
+    var WXD = {
+      rain: { dark: 0.9, wind: 0.35, ch: 2, storm: 1, sc: [0.12, 0.14, 0.17] }, typhoon: { dark: 1, wind: 1, ch: 2, storm: 0.25, sc: [0.12, 0.14, 0.18] }, snow: { dark: 0.45, wind: 0.2, storm: 0.62, sc: [0.52, 0.56, 0.63] },
+      fire: { dark: 0.12, wind: 0.35, ch: 1, storm: 0 }, drought: { dark: 0, wind: 0, ch: 0, storm: 0 }, dust: { dark: 0.25, wind: 0.4, storm: 0.9, sc: [0.60, 0.42, 0.17] },
+      redtide: { dark: 0, wind: 0, storm: 0, red: 1 }, frost: { dark: 0, wind: 0, storm: 0 }, birds: { dark: 0, wind: 0, storm: 0 }, bloom: { dark: 0, wind: 0.1, storm: 0 }, leaves: { dark: 0, wind: 0.2, storm: 0 },
+    };
+    function setWeather(W, ms) {
+      var key = W ? W.kind + "|" + W.units.length + "|" + (W.units[0] || 0) + "|" + (W.turn || 0) : null;
+      if (key === (wx && wx.key)) return;
+      if (W && !WXD[W.kind]) W = null;
+      if (wx && W) wxK = 0;
+      ["rain", "splash", "smoke", "fire", "dust"].forEach(function (n) { if (emit[n]) emit[n].to = 0; });
+      tyTo = 0; wxTo = 0;
+      if (!W) { if (wx) { wx.key = null; } wx = null; if (ms === 0) finishWx(true); seasonParticles(); o.invalidate(); return; }
+      wx = { kind: W.kind, units: W.units.slice(), key: key, turn: W.turn }; WXL = WXD[W.kind]; wxTo = 1;
+      aWx.fill(0); wxCell.fill(0);
+      var all = wxCells(false);
+      all.forEach(function (c) { wxCell[c] = 1; if (WXL.ch != null) aWx[slot[c] * 4 + WXL.ch] = 1; });
+      tWx.needsUpdate = true; wxDirty = kDirty = true;
+      if (WXL.sc) CLU.uStorm.value.set(WXL.sc[0], WXL.sc[1], WXL.sc[2]);
+      var land = wxCells(true);
+      if (W.kind === "rain") { setEmit("rain", all, Math.min(5200, 900 + all.length * 16)); setEmit("splash", all, Math.min(1500, 200 + all.length * 4)); }
+      if (W.kind === "typhoon") { setEmit("rain", all, Math.min(4600, 900 + all.length * 12)); setEmit("splash", all, Math.min(1200, all.length * 4)); var p = HM.lonlatToWorld((W.at || [127.25, 34.05])[0], (W.at || [127.25, 34.05])[1], map.meta, 1); tyAt = p; tyTo = 1; }
+      if (W.kind === "fire") { var ft = land.filter(function (c) { return terr[c] >= 3; }), src = ft.filter(function (c) { return hash(c + 301) < 0.14; }); if (src.length < 3) src = ft; setEmit("smoke", src, Math.min(1500, src.length * 34)); setEmit("fire", src, Math.min(900, src.length * 16)); }
+      if (W.kind === "drought") setEmit("dust", land, Math.min(500, land.length));
+      if (W.kind === "dust") setEmit("dust", land, Math.min(2200, land.length * 3));
+      if (W.kind === "birds") buildBirds("geese");
+      seasonParticles();
+      if (ms === 0 || K.reducedMotion()) { wxK = 1; finishWx(false); }
+      o.invalidate();
+    }
+    function finishWx(off) {
+      wxK = off ? 0 : 1; for (var n in emit) emit[n].k = emit[n].to; tyK = tyTo; stepWx(0);
+    }
+    function stepWx(dt) {
+      function go(v, to, sp) { return v < to ? Math.min(to, v + dt * sp) : Math.max(to, v - dt * sp); }
+      wxK = go(wxK, wxTo, 0.9); U.uWxK.value = wxK * wxK * (3 - 2 * wxK);
+      SU.uRed.value = WXL && WXL.red ? wxK : 0;
+      CLU.uStormK.value = wxK * (WXL ? WXL.storm : 0); stormMesh.visible = CLU.uStormK.value > 0.002;
+      for (var n in emit) { var e = emit[n]; e.k = go(e.k, e.to, 0.9); e.mesh.material.uniforms.uK.value = e.k; e.mesh.visible = e.k > 0.002 && !flat; if (e.k <= 0 && e.to === 0) { scene.remove(e.mesh); e.mesh.geometry.dispose(); e.mesh.material.dispose(); delete emit[n]; } }
+      tyK = go(tyK, tyTo, 0.7); tyMesh.visible = tyK > 0.002;
+      if (tyMesh.visible && tyAt) {
+        var t = U.uT.value, px = tyAt.x + Math.sin(t * 0.03) * 1.6, pz = tyAt.z - Math.sin(t * 0.021) * 1.2;
+        tyMesh.position.set(px, 2.9, pz); tyMesh.scale.set(tyR * 2, 1, tyR * 2); tyMesh.material.uniforms.uK.value = tyK; SU.uTy.value.set(px, pz, tyR, tyK);
+      } else SU.uTy.value.w = 0;
+      if (!wxTo && wxK <= 0 && WXL) { WXL = null; aWx.fill(0); tWx.needsUpdate = true; wxCell.fill(0); wxDirty = kDirty = true; }
+      applyLook();
+    }
+
+    function shownH(V, c) { if (V.flat) return V.height[c]; return terr[c] <= 1 || terr[c] === 6 ? 0 : V.known[c] > 0.001 ? V.height[c] : (V.fx[c * 4] > 0.5 && V.fx[c * 4] < 3.5) || (V.fx[c * 4] < -4.5 && V.fx[c * 4] > -7) ? 0.27 : 0; }
+    var flat = false;
+    function setFlat(on) {
+      on = !!on; if (on === flat) return;
+      flat = on; U.uFlat.value = on ? 1 : 0;
+      seaMesh.visible = glyphMesh.visible = !on;
+      liveVis();
+    }
+    function liveVis() { cloudG.visible = !lite && !flat; if (birds) birds.visible = !flat; if (flat) for (var n in emit) emit[n].mesh.visible = false; }
+    function update(V, list) {
+      LV = V;
+      setFlat(V.flat);
+      var n = list ? list.length : N, kn = false, dimS = 0, dimN = 0, c, k, s;
+      for (k = 0; k < n; k++) {
+        c = list ? list[k] : k; s = slot[c] * 4;
+        var p = V.known[c], w = V.wash[c];
+        if (aLand[s + 2] !== p || aLand[s + 3] !== w) kn = true;
+        aLand[s + 1] = terr[c] >= 2 && terr[c] <= 5 ? shownH(V, c) : 0; aLand[s + 2] = p; aLand[s + 3] = w;
+        aTint[s] = V.tint[c * 4]; aTint[s + 1] = V.tint[c * 4 + 1]; aTint[s + 2] = V.tint[c * 4 + 2]; aTint[s + 3] = V.tint[c * 4 + 3];
+      }
+      if (n) { tLand.needsUpdate = true; tTint.needsUpdate = true; }
+      if (kn || !list) { kDirty = true; if (!spT) spT = setTimeout(function () { spT = 0; seasonParticles(); if (wx) { var w2 = wx, kk = wxK; wx = null; setWeather({ kind: w2.kind, units: w2.units, turn: w2.turn }, 1); wxK = kk; } o.invalidate(); }, 250); }
+      for (c = 0; c < N; c++) if (map.cells.unit[c] >= 0 && V.known[c] <= 0.001) { dimN++; var h = -V.fx[c * 4]; if (h > 7 && h < 8) dimS += h - 7; }
+      SU.uDimK.value = dimN ? dimS / dimN * 0.9 : 0;
+    }
+    function prerender(view) {   // 그리기 직전: 카메라 거리에 따른 선 굵기
+      if (kDirty) bakeKnown();
+      if (view) { SU.uPx.value = view.px; U.uNear.value = clamp01(1.4 - view.px * 26); SU.uGridK.value = 0.34 * clamp01(1.6 - view.px * 30); var ck = clamp01((view.d - 9) / 22); cloudG.children.forEach(function (m, k) { m.material.uniforms.uK.value = [0.78, 0.62, 0.46][k] * (0.55 + 0.45 * ck); }); }
+    }
+    function tick(t, dt) {
+      if (motion && !lite) U.uT.value = t;
+      SU.uTide.value = 0.86 + 0.34 * Math.sin(U.uT.value * 0.20);
+      if (seaAnim) { var f = clamp01((K.now() - seaAnim.t0) / seaAnim.ms); U.uSeaT.value = f; lookNow = lerpLook(lookFrom, look, f); if (f >= 1) { seaAnim = null; lookNow = look; } }
+      var wn = K.now(), rdt = wxLast ? Math.min(1.2, (wn - wxLast) / 1000) : 0; wxLast = wn;
+      stepWx(Math.max(dt, rdt));
+    }
+    var wxLast = 0;
+    function busy() { return !!seaAnim || wxK !== wxTo || tyK !== tyTo; }
+    applyLook();
+
+    return {
+      uniforms: U, cellHead: cellHead, cellBody: cellBody, cellVert: cellVert, cellVertHead: cellVertHead,
+      shownH: shownH, update: update, plan: plan, layout: layout, prerender: prerender, tick: tick, busy: busy, applyLook: applyLook,
+      setLand: function (l) { if (l.rivers) setRivers(l.rivers); if (l.tidal) setTidal(l.tidal); o.invalidate(); },
+      setSeason: setSeason, setWeather: setWeather,
+      seasonAt: function (x, z) { var c = cellOf(x, z); return c < 0 || !S1 ? null : [S1.a[c * 4], S1.a[c * 4 + 1], S1.a[c * 4 + 2], S1.a[c * 4 + 3]]; },   // 3D 모형의 지붕 눈
+      hasRivers: function () { return riverPts.length > 0 && !flat; },
+      setSun: function (d) { SU.uSunD.value.copy(d); },
+      setMotion: function (on) { on = !!on; if (on === motion) return; motion = on; cloudG.visible = !lite && !flat; if (S1) { buildBirds(S1.id === "winter" ? "geese" : "gull"); seasonParticles(); } if (!on) for (var n in emit) { emit[n].to = 0; emit[n].k = 0; } o.invalidate(); },
+      setQuality: function (q) {
+        lite = q === "lite"; cloudG.visible = !lite && !flat;
+        for (var n in emit) { emit[n].to = 0; emit[n].k = 0; }
+        if (S1) { buildBirds(S1.id === "winter" ? "geese" : "gull"); seasonParticles(); }
+        [seaMat, mats.pine, mats.leaf, mats.peak].forEach(function (m) { m.needsUpdate = true; });
+        scene.traverse(function (x) { if (x.isMesh && x.castShadow !== undefined && x.material && x.material.needsUpdate !== undefined) x.material.needsUpdate = true; });
+      },
+      info: function () { var p = 0; for (var n in emit) p += emit[n].mesh.geometry.instanceCount; return { season: S1 && S1.id, weather: wx && wx.kind, wxK: wxK, particles: p, emitters: Object.keys(emit), rivers: riverPts.length, birds: birds ? birds.geometry.instanceCount : 0, t: U.uT.value }; },
+      riverPts: function () { return riverPts; },
+      dispose: function () { if (spT) clearTimeout(spT); [tLand, tTint, tX, tWx, tA[0], tA[1], tB[0], tB[1], tShore, tKnown, tRiver].forEach(function (t) { t.dispose(); }); scene.traverse(function (x) { if (x.material && x.material.dispose && x.material.isShaderMaterial) x.material.dispose(); }); mats.pine.dispose(); mats.leaf.dispose(); mats.peak.dispose(); },
+    };
+  }
+
+  return { create: create, landColor: landColor, grade: grade, GRADE: GRADE, PAL: PAL, SEA_Y: SEA_Y, paper: P("paper"), ink: P("ink") };
+});
+
+
 /* ==== shared/js/render3d.js ==== */
 K.define("render3d", function (K) {
   "use strict";
@@ -2059,6 +3134,7 @@ K.define("render3d", function (K) {
   var BEVEL_DROP = 0.05;
   var GROUND_Y = 0.5;
   var markerDefs = Object.create(null);
+  var pixelSheet = null;   // 문명6 R1 A: 픽셀 스프라이트 시트(setPixelSheet)
 
   function hexPrismGeometry(bevel) {
     var pos = [], kind = [];
@@ -2227,26 +3303,30 @@ K.define("render3d", function (K) {
   }
 
   var CELL_VERT_HEAD = [
-    "attribute float aH;", "attribute float aKind;", "attribute vec4 aFx;", "attribute vec3 aPatCol;", "attribute float aEdge;", "varying float vEdge;", "attribute vec4 aBorder;", "attribute vec3 aBCol;", "varying vec4 vBorder;", "varying vec3 vBCol;",
+    "attribute float aH;", "attribute float aKind;", "attribute vec4 aFx;", "attribute vec3 aPatCol;", "attribute float aEdge;", "varying float vEdge;", "attribute float aRing;", "varying float vRing;", "attribute vec4 aBorder;", "attribute vec3 aBCol;", "varying vec4 vBorder;", "varying vec3 vBCol;",
     "uniform float uSideDark;", "uniform vec3 uSideBottom;", "uniform float uSideFade;", "uniform float uBevel;",
     "varying vec4 vFx;", "varying vec3 vPatCol;", "varying vec2 vLocal;", "varying vec2 vWorld;", "varying float vTop;",
   ].join("\n");
 
-  function patchCellShader(sh, uniforms, depthOnly) {
+  function patchCellShader(sh, uniforms, depthOnly, live) {
     for (var k in uniforms) sh.uniforms[k] = uniforms[k];
     var head = depthOnly ? "attribute float aH;\nattribute float aKind;\n" : CELL_VERT_HEAD + "\n";
     sh.vertexShader = head + sh.vertexShader.replace(
       "#include <begin_vertex>",
       "#include <begin_vertex>\n if (aKind > 2.5) transformed.y = 0.0; else transformed.y += aH;\n" +
-        (depthOnly ? "" : " vLocal = position.xz; vTop = aKind < 0.5 ? 1.0 : (aKind < 1.5 ? 0.5 : 0.0); vFx = aFx; vPatCol = aPatCol; vEdge = aEdge; vBorder = aBorder; vBCol = aBCol;\n vWorld = (instanceMatrix * vec4(transformed, 1.0)).xz;\n")
+        (depthOnly ? "" : " vLocal = position.xz; vTop = aKind < 0.5 ? 1.0 : (aKind < 1.5 ? 0.5 : 0.0); vFx = aFx; vPatCol = aPatCol; vEdge = aEdge; vRing = aRing; vBorder = aBorder; vBCol = aBCol;\n vWorld = (instanceMatrix * vec4(transformed, 1.0)).xz;\n")
     );
     if (depthOnly) return;
+    if (live) {   // 웨이브 1-A: 땅 셰이더가 쓰는 칸 가운데·높이
+      for (var lk in live.uniforms) sh.uniforms[lk] = live.uniforms[lk];
+      sh.vertexShader = live.cellVertHead + sh.vertexShader.replace(" vWorld = (instanceMatrix", live.cellVert + " vWorld = (instanceMatrix");
+    }
     sh.vertexShader = sh.vertexShader.replace(
       "#include <color_vertex>",
       "#include <color_vertex>\n#ifdef USE_INSTANCING_COLOR\n vec3 topC = instanceColor.rgb;\n if (aKind > 2.5) vColor.rgb = mix(topC * uSideDark, uSideBottom, uSideFade);\n else if (aKind > 1.5) vColor.rgb = topC * uSideDark;\n else if (aKind > 0.5) vColor.rgb = topC + vec3(uBevel);\n#endif\n"
     );
     sh.fragmentShader = [
-      "uniform vec3 uInk;", "uniform vec3 uSel;", "uniform float uRin;", "uniform float uInkOn;", "uniform float uUnitLine;", "uniform float uSketchGrid;", "uniform float uSketchBevel;", "uniform float uLineW;", "uniform float uBorderPat;", "uniform float uBorderW;", "uniform vec3 uPaper;", "uniform vec3 uDim;", "varying vec4 vBorder;", "varying vec3 vBCol;", "varying float vEdge;",
+      "uniform vec3 uInk;", "uniform vec3 uSel;", "uniform float uRin;", "uniform float uInkOn;", "uniform float uUnitLine;", "uniform float uSketchGrid;", "uniform float uSketchBevel;", "uniform float uLineW;", "uniform float uBorderPat;", "uniform float uBorderW;", "uniform vec3 uPaper;", "uniform vec3 uDim;", "varying vec4 vBorder;", "varying vec3 vBCol;", "varying float vEdge;", "varying float vRing;",
       "varying vec4 vFx;", "varying vec3 vPatCol;", "varying vec2 vLocal;", "varying vec2 vWorld;", "varying float vTop;",
       "float hexD(vec2 p){ p = abs(p); return max(p.x, p.x*0.5 + p.y*0.8660254); }",
       "float band(float v, float w){ float f = abs(fract(v)-0.5); float aa = max(fwidth(v), 0.0001); return 1.0 - smoothstep(w-aa, w+aa, f); }",
@@ -2264,16 +3344,17 @@ K.define("render3d", function (K) {
       "  if (id < 7.5) { float y = l.y + 0.05*sin(l.x*15.0 + w.y); float aa = fwidth(y); return 1.0 - smoothstep(0.018-aa, 0.018+aa, abs(y - 0.04)); }",
       "  return max(band((w.x + w.y)*3.0, 0.1), band((w.x - w.y)*3.0, 0.1));",
       "}",
-    ].join("\n") + "\n" + sh.fragmentShader.replace(
+    ].join("\n") + "\n" + (live ? live.cellHead + "\n" : "") + sh.fragmentShader.replace(
       "#include <color_fragment>",
       [
         "#include <color_fragment>",
+        live ? live.cellBody : "",
         "float hk = -vFx.x, hc = 0.0, ha = 0.0;",
         "if (hk > 0.5) { hc = floor(hk + 0.001); ha = hk - hc; }",
         "if (vTop > 0.25) {",
         "  float cov = patCov(vFx.z, vWorld, vLocal) * vFx.w * (vTop > 0.75 ? 1.0 : 0.6);",
         "  cov = 1.0 - pow(1.0 - clamp(cov, 0.0, 1.0), 2.2);",
-        "  diffuseColor.rgb = mix(diffuseColor.rgb, vPatCol, cov);",
+        live ? "  float pl0 = dot(vPatCol, vec3(0.2126, 0.7152, 0.0722)); float brt = smoothstep(0.30, 0.55, gLum); diffuseColor.rgb = mix(diffuseColor.rgb, mix(vPatCol, vPatCol * 0.16, brt * smoothstep(0.42, 0.62, pl0)), min(1.0, cov * (1.0 + 0.7 * brt)));" : "  diffuseColor.rgb = mix(diffuseColor.rgb, vPatCol, cov);",
         "  float e = uRin - hexD(vLocal);",
         "  float aa = max(fwidth(e), 0.0012);",
         "  float lwU = max(uLineW, aa * 1.5);",
@@ -2302,22 +3383,28 @@ K.define("render3d", function (K) {
         "  if (vBorder.x > 0.5) {",
         "    float bm = mod(floor(vBorder.x / pow(2.0, dir) + 0.001), 2.0);",
         "    if (bm > 0.5) {",
-        "      float bw = max(uBorderW, aa * 3.5);",
+        live ? "      float bw = max(uBorderW, aa * 4.6);" : "      float bw = max(uBorderW, aa * 3.5);",
         "      float inB = vTop > 0.75 ? 1.0 - smoothstep(bw - aa, bw + aa, e) : 1.0;",
         "      vec3 bc = vBCol;",
         "      if (uBorderPat > 0.5) { float pc = patCov(vBorder.y, vWorld * 1.7, vLocal); float lum = dot(bc, vec3(0.2126, 0.7152, 0.0722)); bc = mix(bc, lum < 0.12 ? bc + vec3(0.16) : bc * 0.6, pc * 0.65); }",
         "      if (vBorder.z > 0.5) { float ow = max(0.022, aa * 1.3); float ol = vTop > 0.75 ? 1.0 - smoothstep(ow - aa, ow + aa, e) : 1.0; bc = mix(bc, vBorder.z > 1.5 ? vec3(0.02, 0.017, 0.014) : uPaper, ol); }",
+        live ? "      float bk = 0.35 + 0.65 * smoothstep(0.22, 0.45, gLum); float iw = max(0.030, aa * 1.6); float il = vTop > 0.75 ? smoothstep(bw - aa, bw + aa, e) * (1.0 - smoothstep(bw + iw - aa, bw + iw + aa, e)) : 0.0; diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.02, 0.017, 0.014), il * bk * 0.9); if (vTop < 0.75) bc = mix(bc, vec3(0.02, 0.017, 0.014), bk * 0.8);" : "",
         "      diffuseColor.rgb = mix(diffuseColor.rgb, bc, inB);",
         "    }",
         "  }",
+        "  float rbit = mod(floor(vRing / pow(2.0, dir) + 0.001), 2.0);",
         "  if (hc > 4.5 && hc < 6.5) {",
         "    diffuseColor.rgb = mix(diffuseColor.rgb, uPaper, ha);",
         "    float rw = hc < 5.5 ? 0.055 : 0.035;",
-        "    float rk = bit * (vTop > 0.75 ? 1.0 - smoothstep(rw - aa, rw + aa, e) : 1.0);",
+        "    float rk = (hc < 5.5 ? bit : rbit) * (vTop > 0.75 ? 1.0 - smoothstep(rw - aa, rw + aa, e) : 1.0);",
         "    if (hc < 5.5) { float sc = sec * 1.0472; float tq = (-sin(sc) * vLocal.x + cos(sc) * vLocal.y) * 8.0; float wq = max(fwidth(tq), 0.001); rk *= 1.0 - smoothstep(0.27 - wq, 0.27 + wq, abs(fract(tq) - 0.5)); }",
         "    diffuseColor.rgb = mix(diffuseColor.rgb, uSel, rk);",
-        "  } else if (hc > 6.5) diffuseColor.rgb = mix(diffuseColor.rgb, uDim, ha);",
-        "} else if (hc > 6.5) diffuseColor.rgb = mix(diffuseColor.rgb, uDim, ha);",
+        "  } else if (hc > 7.5 && hc < 8.5) {",
+        "    float rk8 = bit * (vTop > 0.75 ? 1.0 - smoothstep(0.05 - aa, 0.05 + aa, e) : 1.0);",
+        "    float sc8 = sec * 1.0472; float tq8 = (-sin(sc8) * vLocal.x + cos(sc8) * vLocal.y) * 8.0; float wq8 = max(fwidth(tq8), 0.001); rk8 *= 1.0 - smoothstep(0.27 - wq8, 0.27 + wq8, abs(fract(tq8) - 0.5));",
+        "    diffuseColor.rgb = mix(diffuseColor.rgb, vPatCol, rk8);",
+        "  } else if (hc > 6.5 && hc < 7.5) diffuseColor.rgb = mix(diffuseColor.rgb, uDim, ha);",
+        "} else if (hc > 6.5 && hc < 7.5) diffuseColor.rgb = mix(diffuseColor.rgb, uDim, ha);",
         "else if (hc > 4.5) diffuseColor.rgb = mix(diffuseColor.rgb, uPaper, ha);",
       ].join("\n")
     );
@@ -2341,10 +3428,11 @@ K.define("render3d", function (K) {
 
   function create(root, map, o) {
     if (typeof THREE === "undefined") throw new Error("THREE 없음");
+    if (K.has("sprites3d")) K.require("sprites3d"); if (K.has("models3d")) { K.require("models3d").install(); if (K.has("models3dSites")) K.require("models3dSites"); }   // 픽셀 스프라이트 표식(앱2 — shared/js/sprites3d.js)이 있으면 등록
     var theme = o.theme;
     var quality = o.quality || "full";
     var N = map.n;
-    var listeners = { pick: [], hover: [], view: [] };
+    var listeners = { pick: [], hover: [], view: [], alt: [] };
     var renderer = null, canvasEl = null;
     var scene = new THREE.Scene();
     var camera = new THREE.PerspectiveCamera(35, 1, 0.5, 2000);
@@ -2403,10 +3491,17 @@ K.define("render3d", function (K) {
     var sun = new THREE.DirectionalLight(0xffffff, 0.9);
     sun.castShadow = true;
     sun.shadow.mapSize.set(2048, 2048);
-    sun.shadow.bias = -0.0008;
+    sun.shadow.bias = K.has("models3d") ? -0.00028 : -0.0008;   // 3D 모형: 낮은 물체도 바닥에 붙은 그림자가 지게
     sun.shadow.normalBias = 0.02;
     scene.add(hemi, sun, sun.target);
     var SUN_DIR = new THREE.Vector3(-0.62, 0.95, -0.5).normalize();
+
+    var live = null, motionOn = true;
+    if (theme.live && K.has("ambient")) {
+      live = K.require("ambient").create({ THREE: THREE, scene: scene, map: map, cx: cx, cz: cz, quality: function () { return quality; }, invalidate: function () { invalidate(); }, lights: { hemi: hemi, sun: sun } });
+      live.setSun(SUN_DIR);
+      sun.shadow.mapSize.set(4096, 4096);
+    }
 
     var cellU = {
       uSideDark: { value: 0.7 }, uSideBottom: { value: new THREE.Color() }, uSideFade: { value: 0.5 }, uBevel: { value: 0.04 },
@@ -2417,7 +3512,7 @@ K.define("render3d", function (K) {
     var cellMat = new THREE.MeshLambertMaterial({ color: 0xffffff });
     cellMat.extensions = { derivatives: true };
     cellMat.onBeforeCompile = function (sh) {
-      patchCellShader(sh, cellU, false);
+      patchCellShader(sh, cellU, false, live);
     };
     var cellDepth = new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking });
     cellDepth.onBeforeCompile = function (sh) {
@@ -2440,6 +3535,31 @@ K.define("render3d", function (K) {
       edgeArr[i] = mask;
     }
     var aEdge = new THREE.InstancedBufferAttribute(edgeArr, 1);
+    var ringArr = new Float32Array(edgeArr);
+    var aRing = new THREE.InstancedBufferAttribute(ringArr, 1);
+    aRing.setUsage(THREE.DynamicDrawUsage);
+    var nbArr = new Int32Array(N * 6);
+    for (i = 0; i < N; i++) { var nbq = map.cellNeighbors(i); for (d = 0; d < 6; d++) nbArr[i * 6 + d] = nbq[d] == null ? -1 : nbq[d]; }
+    function hlCode(fx, c) { var k = -fx[c * 4]; return k > 0.5 ? Math.floor(k + 0.001) : 0; }
+    var ringAny = false;
+    function rebuildRing(fx) {
+      var any = false, c, d2;
+      for (c = 0; c < N; c++) if (hlCode(fx, c) === 6) { any = true; break; }
+      if (!any && !ringAny) return;
+      ringAny = any;
+      for (c = 0; c < N; c++) {
+        var m = edgeArr[c];
+        if (any && m && hlCode(fx, c) === 6) {
+          for (d2 = 0; d2 < 6; d2++) {
+            if (!(m & (1 << d2))) continue;
+            var nn2 = nbArr[c * 6 + d2];
+            if (nn2 >= 0 && map.cells.unit[nn2] >= 0 && hlCode(fx, nn2) === 6) m -= 1 << d2;
+          }
+        }
+        ringArr[c] = m;
+      }
+      aRing.needsUpdate = true;
+    }
     var aBorder = new THREE.InstancedBufferAttribute(new Float32Array(N * 4), 4);
     var aBCol = new THREE.InstancedBufferAttribute(new Float32Array(N * 3), 3);
     aBorder.setUsage(THREE.DynamicDrawUsage);
@@ -2456,6 +3576,7 @@ K.define("render3d", function (K) {
       g.setAttribute("aFx", aFx);
       g.setAttribute("aPatCol", aPat);
       g.setAttribute("aEdge", aEdge);
+      g.setAttribute("aRing", aRing);
       g.setAttribute("aBorder", aBorder);
       g.setAttribute("aBCol", aBCol);
       cellU.uBorderPat.value = bevel ? 1 : 0;
@@ -2648,17 +3769,22 @@ K.define("render3d", function (K) {
       scene.add(houseMesh);
     }
 
+    var propMask = null;   // 문명6 R1 A: 시설·유산 모형 자리 — 나무·집을 비울 칸(Set)
+    var houseHide = null;  // 문명6 R2 A2(N7): 3D 집을 숨길 고을(Set of unitId) — 앱2가 그 고을 집을 픽셀 집 스프라이트로 대신 그림
     function layoutProps(cellSet) {
       var V = propState.V;
       if (!V) return;
+      var PM = propMask;
       var i, e, c, vis, h;
       var tc = theme.tree;
       var washTo = theme.seenWashTo || theme.sketch;
+      if (live) live.layout(V, cellSet, PM);
+      else {
       for (i = 0; i < trees.length; i++) {
         e = trees[i];
         c = e.cell;
         if (cellSet && !cellSet.has(c)) continue;
-        vis = V.prop[c];
+        vis = PM && PM.has(c) ? 0 : V.prop[c];
         h = V.height[c];
         tmpP.set(cx[c] + e.dx, h, cz[c] + e.dz);
         tmpQ.setFromAxisAngle(UP, e.rot);
@@ -2693,11 +3819,12 @@ K.define("render3d", function (K) {
       }
       peakMesh.instanceMatrix.needsUpdate = true;
       peakMesh.instanceColor.needsUpdate = true;
+      }
       for (i = 0; i < houses.length; i++) {
         e = houses[i];
         c = e.cell;
         if (cellSet && !cellSet.has(c)) continue;
-        vis = V.prop[c];
+        vis = (PM && PM.has(c)) || (houseHide && houseHide.has(e.unit)) ? 0 : V.prop[c];
         h = V.height[c];
         tmpP.set(cx[c] + e.dx, h, cz[c] + e.dz);
         tmpQ.setFromAxisAngle(UP, e.rot);
@@ -2717,6 +3844,7 @@ K.define("render3d", function (K) {
 
     function rebuildProps() {
       planHouses();
+      if (live) { live.plan(housesCells); buildHouses(); layoutProps(null); return; }
       planTrees(housesCells);
       planPeaks();
       buildTrees();
@@ -2903,6 +4031,7 @@ K.define("render3d", function (K) {
     var lipMesh = null;
     var lipMat = new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide });
     var PATID = { hyeonmu: 3, cheongryong: 1, baekho: 4, jujak: 5 };
+    var borderOpt = null;   // 문명6 R1 A(M10): {w, sea:false, lip:false} — 앱2가 켬
     function buildBorders(styles, V) {
       if (lipMesh) {
         scene.remove(lipMesh);
@@ -2916,7 +4045,8 @@ K.define("render3d", function (K) {
         return;
       }
       var lpos = [], lcol = [], lnor = [];
-      var lite = quality === "lite";
+      var lite = quality === "lite" || (borderOpt && borderOpt.lip === false);
+      var noSea = borderOpt && borderOpt.sea === false;
       var rTop = lite ? HEX_R : HEX_R;
       var LIP = 0.05;
       var paper = theme.tok.paper;
@@ -2934,6 +4064,7 @@ K.define("render3d", function (K) {
           var n = nb[d];
           var nu = n >= 0 ? map.cells.unit[n] : -1;
           if (nu >= 0 && styles[nu].border === f && styles[nu].fog !== "hidden") continue;
+          if (noSea && nu < 0 && (n < 0 || map.cells.terrain[n] <= 1)) continue;   // 바다와 맞닿은 변은 띠 없음(해안이 흰 띠로 복잡해지지 않게)
           mask += 1 << d;
           if (lite) continue;
           var e = HM.EDGE[d];
@@ -2991,14 +4122,27 @@ K.define("render3d", function (K) {
       if (!lineList.length || !propState.V) return;
       var pos = [], colr = [];
       lineList.forEach(function (l) {
+        if (live && live.hasRivers() && String(l.id).indexOf("rv") === 0) return;   // 강은 땅 셰이더가 그림
         var P = linePts(l);
         if (P.length < 2) return;
         var col = TH.color(theme, l.color || "river") || theme.tok.ink;
         var wdt = (l.width || 0.35) / 2;
+        var dl = l.dash && l.dashLen ? l.dashLen : null, per = dl ? dl[0] + dl[1] : 0, run = 0;
         var D = [];
         for (var i = 0; i < P.length - 1; i++) {
           var a = P[i], b = P[i + 1];
           var len = Math.hypot(b[0] - a[0], b[1] - a[1]);
+          if (dl) {   // dashLen: 켜짐·꺼짐 경계마다 정확히 자름(켜진 구간만 그림)
+            var s1 = run + len, cuts = [run], m0 = Math.floor(run / per);
+            for (var m = m0; m * per < s1; m++) [m * per, m * per + dl[0]].forEach(function (v) { if (v > run + 1e-4 && v < s1 - 1e-4) cuts.push(v); });
+            for (k = 0; k < cuts.length; k++) {
+              var f = (cuts[k] - run) / (len || 1), e = k + 1 < cuts.length ? cuts[k + 1] : s1;
+              var md = (cuts[k] + e) / 2;
+              D.push([a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f, md - Math.floor(md / per) * per > dl[0]]);
+            }
+            run = s1;
+            continue;
+          }
           var n = Math.max(1, Math.ceil(len / 0.25));
           for (var k = 0; k < n; k++) D.push([a[0] + ((b[0] - a[0]) * k) / n, a[1] + ((b[1] - a[1]) * k) / n]);
         }
@@ -3013,7 +4157,7 @@ K.define("render3d", function (K) {
           var dx = p1[0] - p0[0], dz = p1[1] - p0[1];
           var sl = Math.hypot(dx, dz) || 1;
           acc += sl;
-          if (l.dash && Math.floor(acc / 0.5) % 2 === 1) continue;
+          if (dl ? p0[2] : l.dash && Math.floor(acc / 0.5) % 2 === 1) continue;
           var nx = (-dz / sl) * wdt, nz = (dx / sl) * wdt;
           var y0 = ys[i], y1 = ys[i + 1];
           var q = [[p0[0] + nx, y0, p0[1] + nz], [p1[0] + nx, y1, p1[1] + nz], [p1[0] - nx, y1, p1[1] - nz], [p0[0] - nx, y0, p0[1] - nz]];
@@ -3044,7 +4188,10 @@ K.define("render3d", function (K) {
     var mkPos = Object.create(null); // id → {x,y,z, from, to, t0, dur, born}
     var mkItems = [];
     var mkAnim = false;
+    var wakeTimer = 0;
+    var frameMs = 0;
     var mctx = {
+      camera: camera, live: function () { return live; }, shadow: function () { renderer.shadowMap.needsUpdate = true; }, redraw: function () { drawMarkers(); },   // 3D 모형(models3d.js)이 씀
       THREE: THREE, group: markerGroup, get theme() { return theme; }, tok: tok, quality: function () { return quality; },
       atlas: {
         seal: function (u) { drawSeal(u); return { tex: atlas.seal, rect: [(u % 16) / 16, 1 - (Math.floor(u / 16) + 1) / 16, 1 / 16, 1 / 16] }; },
@@ -3052,6 +4199,9 @@ K.define("render3d", function (K) {
         faction: function (f) { var row = factionRow(f); return { tex: atlas.faction, rect: [0, 1 - (row * 32 + 32) / 192, 1, 32 / 192] }; },
       },
       invalidate: function () { invalidate(); },
+      uViewH: { value: 1 },   // 화면(CSS px) 높이 — 스프라이트 화면 크기 하한용
+      now: function () { return K.now(); },
+      slow: function () { return frameMs > 45; },   // 한 장에 45ms 넘게 걸리는 기기(소프트웨어 WebGL 등): 가끔 다시 그리는 연출도 끔
       seatTop: function (u) { var c = map.units[u].seatCell; return c >= 0 && propState.V ? propState.V.height[c] : 0.6; },
     };
     function resolveTarget(it) {
@@ -3156,6 +4306,10 @@ K.define("render3d", function (K) {
       }
       for (k in byKind) if (!markerDefs[k] && typeof console !== "undefined") console.warn("[render3d] 모르는 표식 종류:", k);
       mkAnim = still;
+      var wake = Infinity;
+      for (k in mkState) if (mkState[k] && mkState[k].wake && byKind[k] && byKind[k].length) wake = Math.min(wake, mkState[k].wake);
+      if (wakeTimer) { clearTimeout(wakeTimer); wakeTimer = 0; }
+      if (wake < Infinity && !destroyed) wakeTimer = setTimeout(function () { wakeTimer = 0; if (!destroyed) drawMarkers(); }, Math.max(16, wake - now));
       invalidate();
     }
 
@@ -3170,8 +4324,10 @@ K.define("render3d", function (K) {
       var a = HM.lonlatToWorld(125.95, 38.62, map.meta, 1), b = HM.lonlatToWorld(129.62, 33.1, map.meta, 1);
       return { x0: a.x, x1: b.x, z0: a.z, z1: b.z };
     })();
+    var fitAng = [null, null];
     function fitDistances() {
       var v = rig.get();
+      fitAng = [v.tilt, v.yaw];
       var t = (v.tilt * Math.PI) / 180, y = (v.yaw * Math.PI) / 180;
       var mx = (FIT.x0 + FIT.x1) / 2, mz = (FIT.z0 + FIT.z1) / 2;
       var cam = camera.clone();
@@ -3204,6 +4360,7 @@ K.define("render3d", function (K) {
     }
     function applyCamera() {
       var v = rig.get();
+      if (v.tilt !== fitAng[0] || v.yaw !== fitAng[1]) fitDistances();   // R2 A2: 기울기·돌림이 바뀌면(setView·프리셋 포함) 전국 거리 다시 잼
       var d = dist();
       var t = (v.tilt * Math.PI) / 180, y = (v.yaw * Math.PI) / 180;
       camera.position.set(v.x + d * Math.cos(t) * Math.sin(y), GROUND_Y + d * Math.sin(t), v.z + d * Math.cos(t) * Math.cos(y));
@@ -3215,7 +4372,7 @@ K.define("render3d", function (K) {
       var r = Math.min(80, (d * Math.tan((camera.fov * Math.PI) / 360) * 2.2) / Math.max(0.5, Math.sin(t)) + 2);
       var sc = sun.shadow.camera;
       sc.left = -r; sc.right = r; sc.top = r; sc.bottom = -r;
-      sc.near = 1; sc.far = 200;
+      sc.near = K.has("models3d") ? 30 : 1; sc.far = K.has("models3d") ? 150 : 200;
       sc.updateProjectionMatrix();
       sun.target.position.set(v.x, 0, v.z - d * Math.cos(t) * 0.25);
       sun.position.copy(sun.target.position).addScaledVector(SUN_DIR, 80);
@@ -3236,6 +4393,7 @@ K.define("render3d", function (K) {
       W = Math.max(1, Math.round(r.width));
       H = Math.max(1, Math.round(r.height));
       renderer.setSize(W, H, false);
+      mctx.uViewH.value = H;
       camera.aspect = W / H;
       fitDistances();
       applyCamera();
@@ -3311,6 +4469,11 @@ K.define("render3d", function (K) {
         var c = pickCell(px, py);
         listeners.pick.forEach(function (cb) { cb(c); });
       },
+      altActive: function () { return listeners.alt.length > 0; },
+      alt: function (px, py, o) {
+        var c = pickCell(px, py);
+        listeners.alt.forEach(function (cb) { cb(c, o); });
+      },
       hover: K.debounce(function (px, py) {
         var c = px < 0 ? -1 : pickCell(px, py);
         listeners.hover.forEach(function (cb) { cb(c); });
@@ -3320,6 +4483,40 @@ K.define("render3d", function (K) {
         else if (e.key === "-" || e.key === "_") { rig.zoomBy(-0.08); e.preventDefault(); }
       },
     });
+
+    var floorMesh = null, floorOn = false;
+    function buildFloor() {
+      if (live) return;   // 바다·옛 지도 판이 격자 밖까지 덮음
+      if (floorMesh) { scene.remove(floorMesh); floorMesh.geometry.dispose(); floorMesh.material.dispose(); floorMesh = null; }
+      if (!floorOn) return;
+      var mx = 0, mz = 0, n = 0, x0 = 1e9, x1 = -1e9, z0 = 1e9, z1 = -1e9;
+      for (var c = 0; c < N; c++) { x0 = Math.min(x0, cx[c]); x1 = Math.max(x1, cx[c]); z0 = Math.min(z0, cz[c]); z1 = Math.max(z1, cz[c]); }
+      mx = (x0 + x1) / 2; mz = (z0 + z1) / 2;
+      var S = Math.max(x1 - x0, z1 - z0) * 4 + 200;
+      var g = new THREE.PlaneGeometry(S, S);
+      g.rotateX(-Math.PI / 2);
+      g.translate(mx, -0.004, mz);
+      var cs = new THREE.Color(TH.hex(theme.sketchSea || theme.bg)), cl = new THREE.Color(TH.hex(theme.bg));
+      var m = new THREE.ShaderMaterial({
+        uniforms: { uCol: { value: cs.multiplyScalar(0.8) }, uLine: { value: cl } },
+        vertexShader: "varying vec2 vW; void main(){ vec4 w = modelMatrix * vec4(position, 1.0); vW = w.xz; gl_Position = projectionMatrix * viewMatrix * w; }",
+        fragmentShader: [
+          "uniform vec3 uCol; uniform vec3 uLine; varying vec2 vW;",
+          "float hd(vec2 d){ return max(abs(d.x), max(abs(d.x * 0.5 + d.y * 0.8660254), abs(d.x * 0.5 - d.y * 0.8660254))); }",
+          "void main(){",
+          "  float h = 0.8660254, r0 = floor(vW.y / h), best = 9.0;",
+          "  for (int k = -1; k <= 2; k++) { float r = r0 + float(k); float off = mod(r, 2.0) > 0.5 ? 0.5 : 0.0;",
+          "    float c = floor(vW.x - off + 0.5) + off; best = min(best, hd(vW - vec2(c, r * h))); }",
+          "  float line = smoothstep(0.455, 0.49, best);",
+          "  gl_FragColor = vec4(mix(uCol, uLine, line), 1.0);",
+          "}",
+        ].join("\n"),
+      });
+      floorMesh = new THREE.Mesh(g, m);
+      floorMesh.renderOrder = -1;
+      floorMesh.frustumCulled = false;
+      scene.add(floorMesh);
+    }
 
     function applyTheme() {
       scene.background = new THREE.Color(TH.hex(theme.bg));
@@ -3339,10 +4536,11 @@ K.define("render3d", function (K) {
       cellU.uDim.value = col3(theme.bg || theme.ink);
       cellU.uSketchGrid.value = theme.sketchGrid;
       cellU.uSketchBevel.value = theme.sketchBevel === undefined ? 1 : theme.sketchBevel;
-      cellU.uBorderW.value = theme.borderW || 0.1;
+      cellU.uBorderW.value = borderOpt && borderOpt.w ? borderOpt.w : theme.borderW || 0.1;
       var lk = theme.light.k || 1;
       hemi.intensity = theme.light.hemi * lk;
       sun.intensity = theme.light.dir * lk;
+      if (live) live.applyLook();
       treeU.uTrunk.value = col3(theme.dark ? [0.05, 0.035, 0.025] : [0.12, 0.08, 0.05]);
       peakU.uPeakTop.value = theme.peakTop;
       peakU.uSnowCol.value = col3(theme.snow);
@@ -3355,6 +4553,24 @@ K.define("render3d", function (K) {
       needs = true;
       if (!rafId && !destroyed) rafId = requestAnimationFrame(frame);
     }
+    var liveOff = null, liveLast = 0, liveGap = 0, liveDt = 0, tickLast = 0;
+    function liveTick(t, dt) {
+      var now = K.now(), gap = tickLast ? now - tickLast : 16;
+      tickLast = now;
+      liveGap = liveGap * 0.85 + Math.min(400, gap) * 0.15;
+      liveDt += dt;
+      if (live.busy() ? false : now - liveLast < (liveGap > 55 ? Math.min(420, liveGap * 2.2) : 0)) return;
+      liveLast = now;
+      live.tick(t, liveDt);
+      liveDt = 0;
+      invalidate();
+    }
+    function liveSync() {
+      var on = !!live && quality !== "lite" && !K.reducedMotion();
+      if (live) live.setMotion(on);
+      if (on && !liveOff) liveOff = K.require("clock").add(liveTick);
+      else if (!on && liveOff) { liveOff(); liveOff = null; }
+    }
     var benchUntil = 0, benchFrames = 0;
     function frame() {
       rafId = 0;
@@ -3362,7 +4578,13 @@ K.define("render3d", function (K) {
       if (mkAnim) drawMarkers();
       if (needs || benchUntil) {
         needs = false;
+        var ft0 = K.now();
+        if (live) {
+          if (!liveOff) live.tick(0, 9);   // 움직임 끔: 계절·날씨는 바로 끝 모습으로
+          live.prerender({ d: dist(), px: (2 * dist() * Math.tan((camera.fov * Math.PI) / 360)) / H });
+        }
         renderer.render(scene, camera);
+        frameMs = frameMs * 0.8 + (K.now() - ft0) * 0.2;   // 한 장 그리는 데 든 시간(평균) — 느린 기기에서는 서기 연출을 멈춤(mctx.slow)
         frameCount++;
         if (benchUntil) benchFrames++;
       }
@@ -3375,12 +4597,13 @@ K.define("render3d", function (K) {
     applyTheme();
     rebuildProps();
     resize();
+    liveSync();
     (function () {
       var c0 = HM.lonlatToWorld(127.78, 35.85, map.meta, 1);
       rig.set({ x: c0.x, z: c0.z, zoom: 0 }, 0);
     })();
 
-    var propPrev = new Float32Array(N * 3).fill(-1), lastBorderKey = null;
+    var propPrev = new Float32Array(N * 3).fill(-1), lastBorderKey = null, hPrev = live ? new Float32Array(N) : null;
     var api = {
       kind: "3d",
       update: function (V, list, f) {
@@ -3391,12 +4614,14 @@ K.define("render3d", function (K) {
           propSet = new Set();
           for (n = 0; n < list.length; n++) {
             i = list[n];
-            if (aH.array[i] !== V.height[i]) hMoved = true;
-            if (aH.array[i] !== V.height[i] || propPrev[i * 3] !== V.prop[i] || propPrev[i * 3 + 1] !== (V.tree ? V.tree[i] : 1) || propPrev[i * 3 + 2] !== (V.wash ? V.wash[i] : 0)) propSet.add(i);
+            var hOld = live ? hPrev[i] : aH.array[i];
+            if (hOld !== V.height[i]) hMoved = true;
+            if (hOld !== V.height[i] || propPrev[i * 3] !== V.prop[i] || propPrev[i * 3 + 1] !== (V.tree ? V.tree[i] : 1) || propPrev[i * 3 + 2] !== (V.wash ? V.wash[i] : 0)) propSet.add(i);
           }
         }
         for (n = 0, i = list ? list.length : N; n < i; n++) {
           var pc = list ? list[n] : n;
+          if (live) hPrev[pc] = V.height[pc];
           propPrev[pc * 3] = V.prop[pc]; propPrev[pc * 3 + 1] = V.tree ? V.tree[pc] : 1; propPrev[pc * 3 + 2] = V.wash ? V.wash[pc] : 0;
         }
         var bKey = null;
@@ -3419,7 +4644,12 @@ K.define("render3d", function (K) {
             aPat.array[i * 3] = V.patColor[i * 3]; aPat.array[i * 3 + 1] = V.patColor[i * 3 + 1]; aPat.array[i * 3 + 2] = V.patColor[i * 3 + 2];
           }
         }
+        if (live) {   // 바다·안 가 본 땅은 판 아래로(물·옛 지도가 대신)
+          for (n = 0, i = list ? list.length : N; n < i; n++) { var lc2 = list ? list[n] : n; aH.array[lc2] = live.shownH(V, lc2); }
+          live.update(V, list);
+        }
         iCol.needsUpdate = aH.needsUpdate = aFx.needsUpdate = aPat.needsUpdate = true;
+        rebuildRing(V.fx);
         if (f && f.styles) {
           unitRoof = f.styles.map(function (s) {
             return TH.color(theme, s.roof) || (theme.dark && s.border ? TH.color(theme, s.border) : null) || theme.roof;
@@ -3439,6 +4669,44 @@ K.define("render3d", function (K) {
         invalidate();
       },
       setMarkers: setMarkers,
+      setPropMask: function (cells) {
+        var nm = cells && cells.length ? new Set(cells) : null;
+        var changed = new Set();
+        if (propMask) propMask.forEach(function (c) { if (!nm || !nm.has(c)) changed.add(c); });
+        if (nm) nm.forEach(function (c) { if (!propMask || !propMask.has(c)) changed.add(c); });
+        propMask = nm;
+        if (changed.size && propState.V) { layoutProps(changed); renderer.shadowMap.needsUpdate = true; invalidate(); }
+      },
+      setFloor: function (on) {   // R2 A2(앱2): 격자 밖 바닥
+        on = !!on;
+        if (on === floorOn) return;
+        floorOn = on;
+        buildFloor();
+        invalidate();
+      },
+      setHouseHide: function (units) {
+        var nh = units && units.length ? new Set(units) : null;
+        var changed = new Set();
+        houses.forEach(function (e) {
+          var was = !!(houseHide && houseHide.has(e.unit)), now = !!(nh && nh.has(e.unit));
+          if (was !== now) changed.add(e.cell);
+        });
+        houseHide = nh;
+        if (changed.size && propState.V) { layoutProps(changed); renderer.shadowMap.needsUpdate = true; invalidate(); }
+      },
+      setBorderStyle: function (o) {
+        var key = JSON.stringify(o || null);
+        if (key === JSON.stringify(borderOpt)) return;
+        borderOpt = o || null;
+        cellU.uBorderW.value = borderOpt && borderOpt.w ? borderOpt.w : theme.borderW || 0.1;
+        if (propState.V && api._styles) { buildBorders(api._styles, propState.V); lastBorderKey = null; renderer.shadowMap.needsUpdate = true; invalidate(); }
+      },
+      live: function () { return live; },
+      setLand: function (l) { if (live) { live.setLand(l); buildLines(); } },
+      setSeason: function (S, ms) { if (live) live.setSeason(S, ms); },
+      setWeather: function (w, ms) { if (live) live.setWeather(w, ms); },
+      motionSync: function () { liveSync(); },
+      groundAt: function (px, py) { return planeHit(rayAt(px, py), 0.3); },
       setLines: function (l) {
         lineList = l || [];
         buildLines();
@@ -3472,6 +4740,7 @@ K.define("render3d", function (K) {
         buildCells();
         if (propState.V) api.update(propState.V, null, { props: false, borders: true, styles: api._styles });
         rebuildProps();
+        if (live) { live.setQuality(q); liveSync(); }
         [cellMat, treeMat, peakMat, houseMat, lipMat, lineMat].forEach(function (m) { m.needsUpdate = true; });
         sun.castShadow = q !== "lite";
         resize();
@@ -3484,6 +4753,7 @@ K.define("render3d", function (K) {
         theme = t;
         applyTheme();
         if (propsChanged) rebuildProps();
+        if (floorOn) buildFloor();
         if (atlas.glyph) Object.keys(glyphIdx).forEach(drawGlyph);
         invalidate();
       },
@@ -3493,6 +4763,7 @@ K.define("render3d", function (K) {
       },
       onPick: function (cb) { listeners.pick.push(cb); },
       onHover: function (cb) { listeners.hover.push(cb); },
+      onAlt: function (cb) { listeners.alt.push(cb); },
       onView: function (cb) { listeners.view.push(cb); },
       project: function (w) {
         var p = new THREE.Vector3(w.x, w.y, w.z).project(camera);
@@ -3500,6 +4771,7 @@ K.define("render3d", function (K) {
         return { x: x, y: y, visible: p.z < 1 && p.z > -1 && x > -40 && x < W + 40 && y > -40 && y < H + 40 };
       },
       pickCell: pickCell,
+      _dbg: function () { return { scene: scene, renderer: renderer, camera: camera }; },   // 시험용(무엇이 느린지 잼)
       stats: function () {
         renderer.shadowMap.needsUpdate = quality !== "lite";
         renderer.render(scene, camera);
@@ -3533,8 +4805,11 @@ K.define("render3d", function (K) {
         destroyed = true;
         renderer.__retired = true;
         if (rafId) cancelAnimationFrame(rafId);
+        if (wakeTimer) clearTimeout(wakeTimer);
         detach();
         offGly();
+        if (liveOff) { liveOff(); liveOff = null; }
+        if (live) live.dispose();
         if (ro) ro.disconnect();
         else window.removeEventListener("resize", resize);
         for (var k in mkState) if (markerDefs[k].dispose) markerDefs[k].dispose(mkState[k], mctx);
@@ -3751,7 +5026,7 @@ K.define("render3d", function (K) {
       ensure(p, list.length);
       list.forEach(function (e, i) {
         var s = (e.item.size || 1) * e.scale;
-        put(p, i, e.x, e.y, e.z, 0, s, s, s, colOf(ctx, e.item.color, ctx.theme.stone), null, e.alpha);
+        put(p, i, e.x, e.y, e.z, 0, s, s, s, colOf(ctx, e.item.color, ctx.theme.stone), null, e.item.alpha == null ? e.alpha : e.alpha * e.item.alpha);
       });
       finish(p, list.length);
     },
@@ -3819,6 +5094,8 @@ K.define("render3d", function (K) {
 
   return {
     create: create,
+    setPixelSheet: function (sh) { pixelSheet = sh || null; },
+    pixelSheet: function () { return pixelSheet; },
     registerMarker: function (kind, def) {
       markerDefs[kind] = def;
     },
@@ -3840,6 +5117,7 @@ K.define("render2d", function (K) {
   var SQ3 = Math.sqrt(3);
   var R = 1 / SQ3;
   var draws = Object.create(null);
+  var pixelSheet = null;   // 문명6 R1 A(render3d.setPixelSheet와 같은 객체)
   var PAT_NAMES = ["", "wave", "hatch", "hex", "stripe", "zigzag", "dots", "ripple", "cross"];
 
   function lin2s(c) {
@@ -3864,7 +5142,9 @@ K.define("render2d", function (K) {
     var V = null, styles = null;
     var markers = [], lines = [];
     var pop = null, houseFn = null, snow = false;
-    var listeners = { pick: [], hover: [], view: [] };
+    var propMask = null, borderOpt = null, wakeAt = 0, wakeTimer = 0;
+    var houseHide = null;   // 문명6 R2 A2(N7): 3D/2D 집을 숨길 고을(Set) — 앱2 픽셀 집이 대신
+    var listeners = { pick: [], hover: [], view: [], alt: [] };
     var needs = true, rafId = 0, destroyed = false, frames = 0;
     var cx = new Float32Array(N), cz = new Float32Array(N);
     var bx0 = 1e9, bx1 = -1e9, bz0 = 1e9, bz1 = -1e9;
@@ -4053,8 +5333,6 @@ K.define("render2d", function (K) {
       if (c && c.s === s && cacheCovers(c, v, s)) blitCache(c, v, s);
       else if (stable && !noCache) blitCache(buildCache(s, v), v, s);
       else {
-        ctx.fillStyle = rgbA(theme.bg);
-        ctx.fillRect(0, 0, W, H);
         drawBase(s, v);
         if (!noCache) scheduleCache();
       }
@@ -4063,7 +5341,7 @@ K.define("render2d", function (K) {
     }
     var noCache = !!(K.query && K.query.has && K.query.has("nocache2d"));
     function drawBase(s, v) {
-      ctx.fillStyle = rgbA(theme.bg);
+      ctx.fillStyle = rgbA(theme.live ? theme.sketchSea : theme.bg);   // 앱2: 격자 밖도 한지
       ctx.fillRect(0, 0, W, H);
       var x0 = v.x - W / 2 / s - 1, x1 = v.x + W / 2 / s + 1, z0 = v.z - H / 2 / s - 1, z1 = v.z + H / 2 / s + 1;
       var r = R * s * 1.005;
@@ -4121,7 +5399,7 @@ K.define("render2d", function (K) {
           ctx.fill();
         }
       }
-      var paths = { unit: [], sketchU: [], grid: [], k1: [], k2: [], k3: [], k3p: [], cand: [], move: [] };
+      var paths = { unit: [], sketchU: [], grid: [], k1: [], k2: [], k3: [], k3p: [], cand: [], move: [], ring8: [] };
       for (k = 0; k < vis.length; k++) {
         i = vis[k];
         if (map.cells.unit[i] < 0 && map.cells.terrain[i] !== 6) continue;
@@ -4136,7 +5414,10 @@ K.define("render2d", function (K) {
               paths.unit.push(seg);
               var hc = Math.floor(-kind + 0.001);
               if (hc === 5) paths.cand.push(seg);
-              else if (hc === 6) paths.move.push(seg);
+              else if (hc === 6) {
+                var nb6 = map.cellNeighbors(i)[d];
+                if (!(nb6 >= 0 && map.cells.unit[nb6] >= 0 && V.fx[nb6 * 4] < -0.5 && Math.floor(-V.fx[nb6 * 4] + 0.001) === 6)) paths.move.push(seg);
+              } else if (hc === 8) paths.ring8.push(seg.concat([i]));
             }
           } else if (kind > 3.5 && kind < 4.5) {
             if (bit) paths.sketchU.push(seg);
@@ -4147,11 +5428,11 @@ K.define("render2d", function (K) {
           }
         }
       }
-      function strokeSegs(list, color, alpha, width, inset) {
+      function strokeSegs(list, color, alpha, width, inset, cap) {
         if (!list.length || alpha <= 0.01) return;
         ctx.strokeStyle = rgbA(color, Math.min(1, alpha));
         ctx.lineWidth = width;
-        ctx.lineCap = "round";
+        ctx.lineCap = cap || "round";
         ctx.beginPath();
         var rr = r - (inset || 0);
         for (var q = 0; q < list.length; q++) {
@@ -4175,10 +5456,46 @@ K.define("render2d", function (K) {
       if (styles) drawBorders(vis, s, r);
       if (paths.cand.length) { ctx.setLineDash([lw * 2.2, lw * 1.8]); strokeSegs(paths.cand, sel, 1, lw * 1.6, lw); ctx.setLineDash([]); }
       strokeSegs(paths.move, sel, 1, lw * 1.2, lw);
+      if (paths.ring8.length) {
+        var c8 = paths.ring8[0][3];
+        ctx.setLineDash([lw * 2.4, lw * 2.4]);
+        strokeSegs(paths.ring8, [V.patColor[c8 * 3], V.patColor[c8 * 3 + 1], V.patColor[c8 * 3 + 2]], 1, lw * 1.4, lw, "butt");
+        ctx.setLineDash([]);
+      }
+      if (theme.live && V.known) drawOldMap(vis, s, r);
       if (s > 9) drawProps(vis, s);
     }
+    function drawOldMap(vis, s, r) {
+      var land = [], foam = [], k, i, d;
+      for (k = 0; k < vis.length; k++) {
+        i = vis[k];
+        if (map.cells.terrain[i] < 2) continue;
+        var nb = map.cellNeighbors(i);
+        for (d = 0; d < 6; d++) if (nb[d] >= 0 && map.cells.terrain[nb[d]] < 2) (V.known[i] < 0.5 ? land : foam).push([i, HM.EDGE[d][0], HM.EDGE[d][1]]);
+      }
+      function seg(list, rr, col, w) {
+        if (!list.length) return;
+        ctx.strokeStyle = col; ctx.lineWidth = w; ctx.lineCap = "round"; ctx.beginPath();
+        list.forEach(function (q) { var p = toScreen(cx[q[0]], cz[q[0]]); [q[1], q[2]].forEach(function (e, j) { var a = (Math.PI / 180) * (-90 + 60 * e); ctx[j ? "lineTo" : "moveTo"](p.x + Math.cos(a) * rr, p.y + Math.sin(a) * rr); }); });
+        ctx.stroke();
+      }
+      seg(foam, r * 1.12, "rgba(245,250,246,0.55)", Math.max(1, s * 0.05));
+      seg(land, r * 1.22, "rgba(52,60,62,0.28)", Math.max(0.7, s * 0.03));
+      seg(land, r, "rgba(46,37,31,0.92)", Math.max(1.4, s * 0.09));
+      ctx.strokeStyle = "rgba(46,37,31,0.85)"; ctx.lineJoin = "round";
+      for (k = 0; k < vis.length; k++) {
+        i = vis[k];
+        var t = map.cells.terrain[i], hh = Math.sin(i * 12.99) * 43758.5; hh -= Math.floor(hh);
+        if (V.known[i] > 0.4 || map.cells.unit[i] < 0 || t < 4 || hh > (t === 5 ? 0.8 : 0.42)) continue;
+        var p = toScreen(cx[i], cz[i]), z = s * (t === 5 ? 0.78 : 0.52);
+        ctx.fillStyle = "rgb(236,224,197)"; ctx.beginPath(); ctx.moveTo(p.x - z, p.y + z * 0.5); ctx.quadraticCurveTo(p.x - z * 0.35, p.y - z * 0.1, p.x, p.y - z); ctx.quadraticCurveTo(p.x + z * 0.42, p.y - z * 0.1, p.x + z, p.y + z * 0.5); ctx.fill();
+        ctx.lineWidth = Math.max(1, s * 0.055); ctx.stroke();
+        ctx.lineWidth = Math.max(0.7, s * 0.03); ctx.beginPath(); ctx.moveTo(p.x + z * 0.06, p.y - z * 0.72); ctx.lineTo(p.x + z * 0.14, p.y - z * 0.3); ctx.moveTo(p.x + z * 0.3, p.y - z * 0.3); ctx.lineTo(p.x + z * 0.36, p.y + z * 0.1); ctx.stroke();
+      }
+    }
     function drawBorders(vis, s, r) {
-      var bw = Math.max(2, s * 0.12);
+      var bw = Math.max(2, s * (borderOpt && borderOpt.w ? borderOpt.w * 0.92 : 0.12));
+      var noSea = borderOpt && borderOpt.sea === false;
       for (var k = 0; k < vis.length; k++) {
         var i = vis[k];
         var u = map.cells.unit[i];
@@ -4193,6 +5510,7 @@ K.define("render2d", function (K) {
           var n = nb[d];
           var nu = n >= 0 ? map.cells.unit[n] : -1;
           if (nu >= 0 && styles[nu].border === f && styles[nu].fog !== "hidden") continue;
+          if (noSea && nu < 0 && (n < 0 || map.cells.terrain[n] <= 1)) continue;
           var e = HM.EDGE[d];
           var rr = r - bw / 2;
           var a0 = (Math.PI / 180) * (-90 + 60 * e[0]), a1 = (Math.PI / 180) * (-90 + 60 * e[1]);
@@ -4212,6 +5530,20 @@ K.define("render2d", function (K) {
         }
       }
     }
+    function drawLiveProp(i, t, p, s, pv) {
+      var c = [V.color[i * 3], V.color[i * 3 + 1], V.color[i * 3 + 2]], hs = Math.sin(i * 91.3458 + 17.17) * 47453.5453; hs -= Math.floor(hs);
+      if (t === 5) {
+        ctx.fillStyle = rgb(c[0] * 0.62, c[1] * 0.62, c[2] * 0.62); ctx.beginPath(); ctx.moveTo(p.x, p.y - s * 0.42); ctx.lineTo(p.x + s * 0.4, p.y + s * 0.26); ctx.lineTo(p.x - s * 0.4, p.y + s * 0.26); ctx.fill();
+        ctx.fillStyle = rgb(Math.min(1, c[0] * 1.25), Math.min(1, c[1] * 1.25), Math.min(1, c[2] * 1.25)); ctx.beginPath(); ctx.moveTo(p.x, p.y - s * 0.42); ctx.lineTo(p.x + s * 0.02, p.y + s * 0.26); ctx.lineTo(p.x - s * 0.4, p.y + s * 0.26); ctx.fill();
+        return;
+      }
+      if (quality === "lite" || hs > (t === 4 ? 0.85 : 0.45)) return;
+      for (var k = 0; k < (t === 4 ? 3 : 1); k++) {
+        var ox = [0, 0.2, -0.2][k] * s, oy = [-0.02, 0.12, 0.1][k] * s;
+        ctx.fillStyle = rgb(c[0] * (0.5 + 0.12 * k), c[1] * (0.55 + 0.1 * k), c[2] * (0.5 + 0.1 * k), pv);
+        ctx.beginPath(); ctx.moveTo(p.x + ox, p.y + oy - s * 0.2); ctx.lineTo(p.x + ox + s * 0.11, p.y + oy + s * 0.08); ctx.lineTo(p.x + ox - s * 0.11, p.y + oy + s * 0.08); ctx.fill();
+      }
+    }
     function drawProps(vis, s) {
       var POPH = [0, 1, 2, 3, 4, 6, 8];
       var roofDef = theme.roof;
@@ -4220,6 +5552,8 @@ K.define("render2d", function (K) {
         var pv = V.prop[i];
         var t = map.cells.terrain[i];
         var p = toScreen(cx[i], cz[i]);
+        if (propMask && propMask.has(i) && t !== 5) continue;   // 시설·유산 모형 자리(나무 비움, 봉우리는 지형이라 둠)
+        if (theme.live && pv > 0.3 && t >= 3 && t <= 5) { drawLiveProp(i, t, p, s, pv); continue; }
         if (t === 5 && (pv > 0.3 || !theme.dark)) {
           ctx.strokeStyle = rgbA(pv > 0.3 ? theme.ink : theme.ink, pv > 0.3 ? 0.85 : 0.45);
           ctx.lineWidth = Math.max(1, s * 0.05);
@@ -4252,7 +5586,7 @@ K.define("render2d", function (K) {
       }
       for (var u = 0; u < map.units.length; u++) {
         var c = map.units[u].seatCell;
-        if (c < 0 || V.prop[c] < 0.3) continue;
+        if (c < 0 || V.prop[c] < 0.3 || (propMask && propMask.has(c)) || (houseHide && houseHide.has(u))) continue;
         if (cx[c] < 0) continue;
         var n = houseFn ? (houseFn(u) || {}).n || 0 : pop ? POPH[K.clamp(pop[u] | 0, 1, 6)] : 1;
         n = Math.min(3, n);
@@ -4288,7 +5622,8 @@ K.define("render2d", function (K) {
         ctx.lineWidth = Math.max(1.5, (l.width || 0.35) * s);
         ctx.lineCap = "round";
         ctx.lineJoin = "round";
-        ctx.setLineDash(l.dash ? [0.5 * s, 0.5 * s] : []);
+        ctx.setLineDash(l.dash ? (l.dashLen ? [l.dashLen[0] * s, l.dashLen[1] * s] : [0.5 * s, 0.5 * s]) : []);
+        if (l.dash && l.dashLen) ctx.lineCap = "butt";
         ctx.beginPath();
         P.forEach(function (p, j) {
           var q = toScreen(p[0], p[1]);
@@ -4319,12 +5654,29 @@ K.define("render2d", function (K) {
       glyph: glyphCanvas,
       seal: sealCanvas,
       hexPath: hexPath,
+      now: function () { return K.now(); },
+      quality: function () { return quality; },
+      wake: function (t) { if (t && (!wakeAt || t < wakeAt)) wakeAt = t; },
     };
     function drawMarkers(s) {
       var order = { castle: 0, seal: 1, badge: 2, pin: 3, flag: 4, swords: 5, piece: 6 };
+      var hasSpr = false;
       var list = markers.slice().sort(function (a, b) {
         return (order[a.kind] || 9) - (order[b.kind] || 9);
       });
+      wakeAt = 0;
+      list.forEach(function (it) { if (it.kind === "sprite") hasSpr = true; });
+      if (hasSpr) {
+        var py = new Map();
+        list.forEach(function (it) { if (it.kind === "sprite") { var q = markerXY(it); py.set(it, q ? q.y : 0); } });
+        var ord = function (it) { return it.kind === "sprite" ? (it.layer === "unit" ? 6.6 : 5.5) : order[it.kind] === undefined ? (it.kind === "uring" ? 6.2 : it.kind === "sitecat" ? 5.4 : it.kind === "sitepad" ? 5.3 : it.kind === "wonderfx" ? 5.45 : 9) : order[it.kind]; };
+        list = list.map(function (it, ix) { return [it, ix]; }).sort(function (a, b) {
+          var oa = ord(a[0]), ob = ord(b[0]);
+          if (oa !== ob) return oa - ob;
+          if (a[0].kind === "sprite" && b[0].kind === "sprite") return (py.get(a[0]) - py.get(b[0])) || a[1] - b[1];
+          return a[1] - b[1];
+        }).map(function (x) { return x[0]; });
+      }
       list.forEach(function (it) {
         var p = markerXY(it);
         if (!p || p.x < -60 || p.y < -60 || p.x > W + 60 || p.y > H + 60) return;
@@ -4334,6 +5686,8 @@ K.define("render2d", function (K) {
           try { fn(ctx, { item: it, sx: p.x, sy: p.y }, s, helpers); } finally { ctx.restore(); }
         }
       });
+      if (wakeTimer) { clearTimeout(wakeTimer); wakeTimer = 0; }
+      if (wakeAt && !destroyed) wakeTimer = setTimeout(function () { wakeTimer = 0; invalidate(); }, Math.max(16, wakeAt - K.now()));
     }
 
     var detach = CAM.attach(root, {
@@ -4347,6 +5701,8 @@ K.define("render2d", function (K) {
       },
       rotate: function () {},
       tap: function (px, py) { var c = pickCell(px, py); listeners.pick.forEach(function (cb) { cb(c); }); },
+      altActive: function () { return listeners.alt.length > 0; },
+      alt: function (px, py, o) { var c = pickCell(px, py); listeners.alt.forEach(function (cb) { cb(c, o); }); },
       hover: K.debounce(function (px, py) { var c = px < 0 ? -1 : pickCell(px, py); listeners.hover.forEach(function (cb) { cb(c); }); }, 30),
       key: function (e) {
         if (e.key === "+" || e.key === "=") { rig.zoomBy(0.08); e.preventDefault(); }
@@ -4369,15 +5725,20 @@ K.define("render2d", function (K) {
         invalidate();
       },
       setMarkers: function (l) { markers = l || []; invalidate(); },
+      setPropMask: function (cells) { propMask = cells && cells.length ? new Set(cells) : null; touchBase(); invalidate(); },
+      setHouseHide: function (units) { houseHide = units && units.length ? new Set(units) : null; touchBase(); invalidate(); },
+      setBorderStyle: function (o) { borderOpt = o || null; touchBase(); invalidate(); },
       setLines: function (l) { lines = l || []; invalidate(); },
       setLayerOpts: function (lo) { snow = !!lo.snow; houseFn = lo.houses || null; touchBase(); invalidate(); },
       setPop: function (p) { pop = p; touchBase(); invalidate(); },
       setQuality: function (q) { quality = q; resize(); },
       setTheme: function (t) { theme = t; patCache = Object.create(null); touchBase(); invalidate(); },
+      groundAt: function (px, py) { return toWorld(px, py); },
       getView: function () { var v = rig.get(); v.scale = scale(); return v; },
       setView: function (v, ms) { return rig.set(v, ms); },
       onPick: function (cb) { listeners.pick.push(cb); },
       onHover: function (cb) { listeners.hover.push(cb); },
+      onAlt: function (cb) { listeners.alt.push(cb); },
       onView: function (cb) { listeners.view.push(cb); },
       project: function (w) { var p = toScreen(w.x, w.z); return { x: p.x, y: p.y, visible: p.x > -40 && p.x < W + 40 && p.y > -40 && p.y < H + 40 }; },
       pickCell: pickCell,
@@ -4398,6 +5759,7 @@ K.define("render2d", function (K) {
         destroyed = true;
         if (rafId) cancelAnimationFrame(rafId);
         if (cacheTimer) clearTimeout(cacheTimer);
+        if (wakeTimer) clearTimeout(wakeTimer);
         cache = null;
         detach();
         offGly();
@@ -4425,7 +5787,8 @@ K.define("render2d", function (K) {
     g.stroke();
   };
   draws.flag = function (g, e, s, h) {
-    var hgt = Math.max(16, s * 0.7), fw = Math.max(10, s * 0.34), fh = Math.max(7, s * 0.22);
+    var fk = Math.min(1, e.item.size || 1);   // 작은 깃발(앱2 수비대 0.7)만 줄임 — 1 이상은 예전 그대로
+    var hgt = Math.max(16, s * 0.7) * fk, fw = Math.max(10, s * 0.34) * fk, fh = Math.max(7, s * 0.22) * fk;
     g.strokeStyle = rgbA(h.theme.ink);
     g.lineWidth = Math.max(1.5, s * 0.03);
     g.beginPath();
@@ -4514,8 +5877,44 @@ K.define("render2d", function (K) {
     g.stroke();
   };
 
+  draws.sprite = function (g, e, s, h) {
+    var S = pixelSheet, it = e.item;
+    if (!S) return;
+    var now = h.now(), rm = K.reducedMotion();
+    var pk = S.pick(it, now, !rm && h.quality() !== "lite");
+    if (!pk) return;
+    if (pk.wake) h.wake(pk.wake);
+    var cv = S.canvas[pk.atlas];
+    if (!cv) return;
+    var spr = pk.spr, sz = it.size || 1;
+    var k0 = (s / 48) * sz;   // 화면 px / art px
+    var maxPx = Math.max(spr.w, spr.h) * k0;
+    var k = it.minPx && maxPx < it.minPx ? k0 * (it.minPx / maxPx) : k0;
+    var hk = 1, alpha = it.alpha == null ? 1 : it.alpha;
+    if (it.rise && !rm) {
+      var t = (now - it.rise) / 300;
+      if (t < 1 && t > -1) { t = Math.max(0, t); var ee = 1 - Math.pow(1 - t, 3); hk = 0.15 + 0.85 * ee; alpha *= 0.35 + 0.65 * ee; h.wake(now + 33); }
+    }
+    var x = e.sx, y = e.sy - (it.lift || 0) * s;
+    g.imageSmoothingEnabled = false;
+    g.globalAlpha = Math.max(0, Math.min(1, alpha));
+    if (it.base) {
+      var bp = S.pick({ sprite: "unit_base", faction: it.faction }, now, false);
+      if (bp) {
+        var bc = S.canvas[bp.atlas], ba = bp.spr.anchor;
+        g.drawImage(bc, bp.fr[0], bp.fr[1], bp.fr[2], bp.fr[3], x - (ba[0] + 0.5) * k, y - (ba[1] + 0.5) * k, bp.fr[2] * k, bp.fr[3] * k);
+      }
+    }
+    var an = spr.anchor, fw = pk.fr[2] * k, fh = pk.fr[3] * k * hk;
+    var ax = (an[0] + 0.5) * k, ay = (an[1] + 0.5) * k * hk;
+    if (it.flip) { g.translate(x, 0); g.scale(-1, 1); x = 0; }
+    g.drawImage(cv, pk.fr[0], pk.fr[1], pk.fr[2], pk.fr[3], x - ax, y - ay, fw, fh);
+  };
+
   return {
     create: create,
+    setPixelSheet: function (sh) { pixelSheet = sh || null; },
+    pixelSheet: function () { return pixelSheet; },
     registerMarker: function (kind, fn) {
       draws[kind] = fn;
     },
@@ -4573,6 +5972,8 @@ K.define("maptheme", function (K) {
     app1: {
       name: "app1",
       dark: false,
+      live: true, // 2026-12-26: 앱1도 「살아 있는 땅」(논밭·숲·강·물결, 안 가 본 곳은 먹선 옛 지도)
+      seenFade: 0.7,
       terrain: [O(0.40, 0.085, 242), O(0.66, 0.09, 205), O(0.845, 0.125, 122), O(0.76, 0.145, 134), O(0.62, 0.13, 143), O(0.51, 0.105, 150), O(0.88, 0.022, 85)],
       terrainAlt: [null, null, O(0.865, 0.105, 104), O(0.80, 0.13, 123), O(0.66, 0.12, 136), null, null],
       altAmount: 0.85,
@@ -4629,6 +6030,7 @@ K.define("maptheme", function (K) {
     app2: {
       name: "app2",
       dark: true,
+      live: true, // 웨이브 1-A 「살아 있는 땅」: 계절 색·물·옛 지도(shared/js/ambient.js)
       terrain: [O(0.335, 0.078, 243), O(0.555, 0.088, 207), O(0.80, 0.125, 122), O(0.71, 0.142, 134), O(0.575, 0.128, 143), O(0.465, 0.10, 150), O(0.235, 0.01, 65)],
       terrainAlt: [null, null, O(0.82, 0.105, 104), O(0.75, 0.128, 123), O(0.615, 0.118, 136), null, null],
       altAmount: 0.85,
@@ -4639,19 +6041,20 @@ K.define("maptheme", function (K) {
       sideFade: 0.42,
       bg: O(0.205, 0.01, 65),
       floor: O(0.18, 0.01, 65),
-      sketch: O(0.275, 0.014, 92),
-      sketchSea: O(0.205, 0.02, 245),
+      sketch: O(0.90, 0.045, 85),
+      sketchSea: O(0.855, 0.032, 175),
       sketchH: 0.25,
       ink: O(0.42, 0.015, 70),
-      inkSketch: 0.3,
+      inkSketch: 0.18,
       inkGrid: 0.0,
       unitLine: 0.36,
       sketchGrid: 0.25,
-      seenSat: 0.8,
-      seenLight: -0.2,
-      seenWash: 0.42,
-      seenWashTo: O(0.27, 0.03, 240),
-      seenWashSea: O(0.22, 0.035, 245),
+      seenSat: 0.35,
+      seenLight: 0,
+      seenWash: 0.55,
+      seenFade: 0.9, // 3D 땅 셰이더가 쓰는 바램 세기
+      seenWashTo: O(0.88, 0.045, 85),
+      seenWashSea: O(0.80, 0.035, 185),
       sel: O(0.82, 0.14, 88),
       selDouble: false,
       borderW: 0.13, // 국경 띠 폭(칸 반지름 대비). 땅이 밝아져서 띠를 조금 넓힘
@@ -4760,7 +6163,7 @@ K.define("mapview", function (K) {
   var highlights = {}; // style name → {ids:Set, fx}
   var markers = [], layerMarks = [], userLines = [], labelList = [];
   var pop = null;
-  var pickCbs = [], hoverCbs = [];
+  var pickCbs = [], hoverCbs = [], altCbs = [];
   var dirtyAll = true, dirtyCells = null, dirtyBorders = true, dirtyProps = true;
   var anims = [];
   var homeUnit = null;
@@ -4854,7 +6257,15 @@ K.define("mapview", function (K) {
     if (theme.terrainAlt && theme.terrainAlt[t]) base = mix3(base, theme.terrainAlt[t], patch(i) * (theme.altAmount || 1));
     var j = (hash(i) - 0.5) * 2 * theme.jitter * 2.2;
     base = [base[0] * (1 + j), base[1] * (1 + j), base[2] * (1 + j)];
+    var lv = theme.live && !V.flat ? 1 : 0;   // V.flat = 색으로 읽는 레이어(앱1): 칸 색 그대로
+    if (theme.live) V.known[i] = 1;
+    if (lv) {
+      V.tint[i * 4 + 3] = 0;
+      if (season && t >= 2 && t <= 5) base = [season.base[i * 3] * (1 + j), season.base[i * 3 + 1] * (1 + j), season.base[i * 3 + 2] * (1 + j)];
+      else if (season && season.sea && t <= 1) base = season.sea[t].slice();
+    }
     var h = natHeight(i, hScale);
+    if (lv && t === 0) h = BASE_H[1];   // 물 판은 하나(배·표식이 물 위에 서게)
     var ink = theme.inkGrid, inkKind = theme.inkGrid ? 1 : 0;
     var pat = 0, patS = 0, patC = theme.tok.paper;
     var propVis = 1;
@@ -4876,6 +6287,7 @@ K.define("mapview", function (K) {
       propVis = 0;
       V.color.set(top, i * 3);
       V.height[i] = h;
+      if (lv) { V.known[i] = 0; mix3to(V.color, i, theme.sketch, [0.55, 0.5, 0.42], 0.25); }
       setFx(i, inkKind, ink, 0, 0, patC);
       V.prop[i] = 0;
       return;
@@ -4903,6 +6315,7 @@ K.define("mapview", function (K) {
         var fc = TH.color(theme, st.fill);
         var ek = emph && st.border && theme.terrEmphasis ? emph : null;
         if (fc) top = mix3(top, fc, ek ? Math.min(0.6, st.fillMix * ek.mix) : st.fillMix);
+        if (lv && fc) { V.tint[i * 4] = fc[0]; V.tint[i * 4 + 1] = fc[1]; V.tint[i * 4 + 2] = fc[2]; V.tint[i * 4 + 3] = ek ? Math.min(0.6, st.fillMix * ek.mix) : st.fillMix; }
         if (theme.dark && st.border && !fc) {
           var bc = TH.color(theme, st.border);
           if (bc) top = mix3(top, bc, 0.3);
@@ -4923,12 +6336,13 @@ K.define("mapview", function (K) {
         if (theme.seenWash) {
           top = t <= 1 ? mix3(top, theme.seenWashSea || theme.sketchSea, theme.seenWash * 0.8) : mix3(top, theme.seenWashTo || theme.sketch, theme.seenWash);
           if (t >= 2 && theme.seenInk > ink) { ink = theme.seenInk; inkKind = 4; }
-          V.wash[i] = theme.seenWash;
+          V.wash[i] = lv && theme.seenFade ? theme.seenFade : theme.seenWash;
         }
       }
       if (fog === 0) {
         p = 0;
       }
+      if (lv) V.known[i] = p;
       if (p < 1) {
         var sk = t <= 1 ? theme.sketchSea : theme.sketch;
         top = mix3(sk, top, p);
@@ -4970,6 +6384,7 @@ K.define("mapview", function (K) {
     V.prop[i] = propVis;
   }
 
+  function mix3to(arr, i, a, b, t) { for (var k = 0; k < 3; k++) arr[i * 3 + k] = a[k] + (b[k] - a[k]) * t; }
   function setFx(i, kind, ink, pat, patS, patC) {
     V.fx[i * 4] = kind;
     V.fx[i * 4 + 1] = ink;
@@ -4996,6 +6411,8 @@ K.define("mapview", function (K) {
       paint: new Float32Array(N).fill(1),
       prop: new Float32Array(N).fill(1),
       wash: new Float32Array(N), // 옅은 밑칠 정도(0..1) — 소품(나무·집·봉우리) 색도 같이 옅게
+      known: new Float32Array(N).fill(1), // 웨이브 1-A: 앎(0 = 옛 지도, 1 = 제 모습) · tint = 위에 섞을 세력색(rgb + 양)
+      tint: new Float32Array(N * 4),
       tree: new Float32Array(N).fill(1), // 나무 크기 배율(레이어 fx.trees: 색으로 읽는 레이어에서 숲을 걷어 냄)
     };
     unitStyle = [];
@@ -5060,8 +6477,19 @@ K.define("mapview", function (K) {
     return seaCellsOf[u];
   }
 
+  var season = null, landOpt = null, weather = null, revealQ = [];
+  function doReveal() {
+    var q = revealQ, shown = 0;
+    revealQ = [];
+    if (!q.length || q.length > 14) return;
+    for (var u = 0; u < U; u++) if (unitStyle[u].fog !== "hidden") shown++;
+    if (shown <= q.length) return;
+    q.forEach(function (x) { if (unitStyle[x].fog !== "hidden" && unitStyle[x].paint === 1) paintSweep(x, { ms: 800, delay: 70 }); });
+  }
+
   function flush() {
     if (!R) return;
+    if (revealQ.length) doReveal();
     var hl = activeHL();
     if (dirtyAll) {
       recomputeAll();
@@ -5172,15 +6600,13 @@ K.define("mapview", function (K) {
     }
     opts.activeMode = want;
     r.onPick(function (cell) {
-      var bu = labelsMod && labelsMod.pressedUnit ? labelsMod.pressedUnit() : null;
-      var cu = cell >= 0 ? map.cells.unit[cell] : -1;
-      var onSeat = cu >= 0 && cu !== bu && map.units[cu] && map.units[cu].seatCell === cell;
-      if (bu != null && map.units[bu] && !onSeat) cell = map.units[bu].seatCell >= 0 ? map.units[bu].seatCell : cell;
+      cell = pressedCell(cell);
       var u = cell >= 0 ? map.cells.unit[cell] : -1;
       var uid = u >= 0 ? u : null;
       pickCbs.slice().forEach(function (cb) { cb(uid, cell); });
       K.bus.emit("map:pick", { unitId: uid, cell: cell });
     });
+    hookAlt(r);
     r.onHover(function (cell) {
       var u = cell >= 0 ? map.cells.unit[cell] : -1;
       var uid = u >= 0 ? u : null;
@@ -5194,6 +6620,42 @@ K.define("mapview", function (K) {
       if (labelsMod) labelsMod.update();
     });
     return r;
+  }
+
+  var pressRec = null, upPt = null;
+  function hookPress(el) {
+    el.addEventListener("pointerdown", function (e) {
+      var t = e.target, b = t && t.closest ? t.closest(".kmap-bn, .kmap-press") : null;
+      pressRec = b && b._unit != null ? { u: b._unit, bn: b.classList.contains("kmap-bn"), el: b, x: e.clientX, y: e.clientY, t: K.now() } : null;
+      upPt = null;
+    }, true);
+    el.addEventListener("pointerup", function (e) { upPt = { x: e.clientX, y: e.clientY }; }, true);
+  }
+  function inRect(el, p) {
+    if (!el || !p || !el.isConnected || el.hidden) return false;
+    var r = el.getBoundingClientRect();
+    if (r.width < 1 || r.height < 1) return false;
+    return p.x >= r.left - 1 && p.x <= r.right + 1 && p.y >= r.top - 1 && p.y <= r.bottom + 1;
+  }
+  function pressedCell(cell) {
+    var bu = labelsMod && labelsMod.pressedUnit ? labelsMod.pressedUnit() : null;
+    var rec = pressRec;
+    pressRec = null;
+    if (bu == null || !map.units[bu]) return cell;
+    var seat = map.units[bu].seatCell >= 0 ? map.units[bu].seatCell : cell;
+    if (rec && rec.u === bu) return inRect(rec.el, upPt || rec) ? seat : cell;
+    return seat;   // 기록이 없는 옛 길(이 파일의 기록보다 이름표 층 기록만 있는 경우): 예전처럼 그 고을
+  }
+  function hookAlt(r) {
+    if (!r || r._altHooked || !altCbs.length || !r.onAlt) return;
+    r._altHooked = true;
+    r.onAlt(function (cell, o) {
+      cell = pressedCell(cell);
+      var u = cell >= 0 ? map.cells.unit[cell] : -1;
+      var uid = u >= 0 ? u : null;
+      altCbs.slice().forEach(function (cb) { cb(uid, cell, o || {}); });
+      K.bus.emit("map:altpick", { unitId: uid, cell: cell, touch: !!(o && o.touch) });
+    });
   }
 
   var glOK = null;
@@ -5266,6 +6728,57 @@ K.define("mapview", function (K) {
     }
     return c;
   }
+  var navOpts = null, navResizeHooked = false, outFit = null;
+  function fitTether() {
+    var CAMm = K.require("camera");
+    if (!R || !map || !root) return;
+    var Wd = root.clientWidth, Hd = root.clientHeight;
+    if (Wd < 50 || Hd < 50) return;
+    CAMm.setTether(null);
+    var cur = R.getView();
+    var fitTilt = CAMm.TILT_DEF, fitYaw = 0;
+    var cs = [[125.95, 38.62], [129.62, 38.62], [125.95, 33.1], [129.62, 33.1]].map(function (ll) { var w = HM.lonlatToWorld(ll[0], ll[1], map.meta, 1); return { x: w.x, y: 0.5, z: w.z }; });
+    var mx = (cs[0].x + cs[1].x) / 2, mz = (cs[0].z + cs[2].z) / 2;
+    var top = Hd * 0.04, bot = Hd * 0.9, left = Wd * 0.03, right = Wd * 0.97;
+    function at(cx, cz, z) { R.setView({ x: cx, z: cz, zoom: z, tilt: fitTilt, yaw: fitYaw }, 0); syncCam(); return cs.map(function (w) { return R.project(w); }); }
+    function centered(z) {
+      var cx = mx, cz = mz;
+      for (var k = 0; k < 3; k++) {
+        var p = at(cx, cz, z), q = at(cx, cz + 1, z);
+        var ymin = Math.min(p[0].y, p[1].y), ymax = Math.max(p[2].y, p[3].y);
+        var ymin2 = Math.min(q[0].y, q[1].y), ymax2 = Math.max(q[2].y, q[3].y);
+        var err = (ymin - top) - (bot - ymax), d = (ymin2 - top) - (bot - ymax2) - err;
+        if (Math.abs(d) < 1e-6) break;
+        cz -= err / d;
+        var xm = (Math.min(p[0].x, p[2].x) + Math.max(p[1].x, p[3].x)) / 2, q2 = at(cx + 1, cz, z), xm2 = (Math.min(q2[0].x, q2[2].x) + Math.max(q2[1].x, q2[3].x)) / 2;
+        if (Math.abs(xm2 - xm) > 1e-6) cx -= (xm - Wd / 2) / (xm2 - xm);
+      }
+      var pp = at(cx, cz, z);
+      var ok = pp.every(function (p) { return p.x >= left && p.x <= right && p.y >= top - 1 && p.y <= bot + 1; });
+      return { x: cx, z: cz, ok: ok };
+    }
+    probing = true;
+    var best = null;
+    try {
+      var lo = 0, hi = 0.45;
+      var c0 = centered(0);
+      best = { x: c0.x, z: c0.z, zoom: 0 };
+      if (c0.ok) {
+        for (var it = 0; it < 12; it++) {
+          var mid = (lo + hi) / 2, c = centered(mid);
+          if (c.ok) { lo = mid; best = { x: c.x, z: c.z, zoom: mid }; } else hi = mid;
+        }
+      }
+    } finally {
+      R.setView(cur, 0);
+      syncCam();
+      probing = false;
+    }
+    outFit = best;
+    CAMm.setTether({ x: best.x, z: best.z, min: best.zoom, full: best.zoom + ((navOpts && navOpts.tetherSpan) || 0.12), tilt: fitTilt });
+    var v = R.getView();
+    if (v.zoom < best.zoom) R.setView({ zoom: best.zoom }, 0);
+  }
   function allLabels() {
     var out = labelList.slice();
     markers.concat(layerMarks).forEach(function (m) {
@@ -5286,6 +6799,12 @@ K.define("mapview", function (K) {
     R.setLines(l);
   }
 
+  function relive() {   // 렌더러가 새로 만들어졌을 때 강·계절·날씨를 다시 건다
+    if (!R) return;
+    if (landOpt && R.setLand) R.setLand(landOpt);
+    if (season && R.setSeason) R.setSeason(season, 0);
+    if (weather && R.setWeather) R.setWeather(weather, 0);
+  }
   var api = {
     themes: TH.THEMES,
     PATTERNS: PAT,
@@ -5302,6 +6821,7 @@ K.define("mapview", function (K) {
       el.appendChild(root);
       root.setAttribute("role", "application");
       root.setAttribute("tabindex", "0");
+      hookPress(root);
       root.setAttribute("aria-label", o.label || "대한민국 시·군 지도. 끌어서 움직이고, 두 손가락이나 휠로 확대해요.");
       precompute();
       if (o.pop) pop = o.pop.slice();
@@ -5346,13 +6866,14 @@ K.define("mapview", function (K) {
     setUnitStyle: function (u, s) {
       var st = unitStyle[u];
       if (!st) return;
-      var bOld = st.border;
+      var bOld = st.border, fOld = st.fog;
       for (var k in s) st[k] = s[k] === undefined ? defStyle()[k] : s[k];
       if ("paint" in s) {
         var cs = map.unitCells[u];
         for (var j = 0; j < cs.length; j++) V.paint[cs[j]] = st.paint;
         seaOf(u).forEach(function (c) { V.paint[c] = st.paint; });
       }
+      if (theme.live && fOld === "hidden" && st.fog !== "hidden") revealQ.push(u);
       if (st.border !== bOld || "fog" in s || "paint" in s) dirtyBorders = true;
       markUnits([u]);
       schedule();
@@ -5374,6 +6895,7 @@ K.define("mapview", function (K) {
     paintSweep: paintSweep,
     setLayer: function (name, payload) {
       layerName = name || null;
+      if (V) V.flat = !!name && !!theme.live && theme.name === "app1";
       if (!name) {
         layer = null;
         layerMarks = [];
@@ -5477,11 +6999,81 @@ K.define("mapview", function (K) {
     setView: function (v, ms) {
       return R.setView(v, ms);
     },
+    setNav: function (o) {
+      o = o || {};
+      var CAMm = K.require("camera");
+      CAMm.setNav(!!o.keys);
+      navOpts = o;
+      if (o.tether && map) fitTether();
+      else CAMm.setTether(null);
+      if (o.tether && !navResizeHooked && typeof window !== "undefined") {
+        navResizeHooked = true;
+        window.addEventListener("resize", K.debounce(function () { if (navOpts && navOpts.tether) fitTether(); }, 250));
+      }
+    },
+    outView: function () { return outFit; },
+    navKey: function (e) { return K.require("camera").navKey(e); },
+    frame: function (ids, o) {
+      o = o || {};
+      if (!R) return Promise.resolve();
+      var ws = (ids || []).map(function (u) { return api.worldOfUnit(u); }).filter(Boolean);
+      if (!ws.length) return Promise.resolve();
+      var Wd = root.clientWidth, Hd = root.clientHeight, pad = o.pad === undefined ? 56 : o.pad, ex = o.extra || {};
+      var box = { x0: insets.left + (ex.left || 0) + pad, x1: Wd - insets.right - (ex.right || 0) - pad, y0: insets.top + (ex.top || 0) + pad, y1: Hd - insets.bottom - (ex.bottom || 0) - pad };
+      if (box.x1 - box.x0 < 40) { box.x0 = pad; box.x1 = Wd - pad; }
+      if (box.y1 - box.y0 < 40) { box.y0 = pad; box.y1 = Hd - pad; }
+      function inside() {
+        syncCam();
+        return ws.every(function (w) { var p = R.project(w); return p && p.x >= box.x0 && p.x <= box.x1 && p.y >= box.y0 && p.y <= box.y1; });
+      }
+      var cur = R.getView();
+      if (!o.force && inside()) return Promise.resolve();
+      var mid = { x: 0, y: 0, z: 0 };
+      ws.forEach(function (w) { mid.x += w.x / ws.length; mid.y += w.y / ws.length; mid.z += w.z / ws.length; });
+      var zoom = o.zoom === undefined ? cur.zoom : o.zoom, zmin = o.minZoom === undefined ? 0.4 : o.minZoom;
+      if (zoom < zmin) zoom = zmin;
+      var c = mid;
+      try {
+        for (var k = 0; k < 14; k++) {
+          c = hasInsets() ? insetCenter(mid, zoom) : mid;
+          probing = true;
+          R.setView({ x: c.x, z: c.z, zoom: zoom, tilt: cur.tilt, yaw: cur.yaw }, 0);
+          if (ex.left || ex.right || ex.top || ex.bottom) {
+            syncCam();
+            var pm = R.project(mid), tx = (box.x0 + box.x1) / 2, ty = (box.y0 + box.y1) / 2;
+            var p1 = R.project({ x: mid.x + 1, y: mid.y, z: mid.z }), p2 = R.project({ x: mid.x, y: mid.y, z: mid.z + 1 });
+            var a = p1.x - pm.x, bb = p2.x - pm.x, cc = p1.y - pm.y, d = p2.y - pm.y, det = a * d - bb * cc;
+            if (Math.abs(det) > 1e-9) {
+              var sx = tx - pm.x, sy = ty - pm.y;
+              c = { x: c.x - (d * sx - bb * sy) / det, z: c.z - (-cc * sx + a * sy) / det };
+              R.setView({ x: c.x, z: c.z, zoom: zoom, tilt: cur.tilt, yaw: cur.yaw }, 0);
+              var gv = R.getView();
+              c = { x: gv.x, z: gv.z };
+            }
+          }
+          if (inside() || zoom <= zmin) break;
+          zoom = Math.max(zmin, zoom - 0.04);
+        }
+      } finally {
+        R.setView(cur, 0);
+        syncCam();
+        probing = false;
+      }
+      return R.setView({ x: c.x, z: c.z, zoom: zoom }, o.ms === undefined ? null : o.ms);
+    },
     onPick: function (cb) {
       pickCbs.push(cb);
       return function () {
         var i = pickCbs.indexOf(cb);
         if (i >= 0) pickCbs.splice(i, 1);
+      };
+    },
+    onAltPick: function (cb) {
+      altCbs.push(cb);
+      hookAlt(R);
+      return function () {
+        var i = altCbs.indexOf(cb);
+        if (i >= 0) altCbs.splice(i, 1);
       };
     },
     onHover: function (cb) {
@@ -5515,6 +7107,7 @@ K.define("mapview", function (K) {
       R = makeRenderer(m);
       R.setPop(pop);
       R.setView(v, 0);
+      relive();
       dirtyAll = true;
       flush();
       pushMarkers();
@@ -5523,6 +7116,17 @@ K.define("mapview", function (K) {
       if (labelsMod) labelsMod.update();
       return opts.activeMode;
     },
+    setLand: function (l) { landOpt = l; if (R && R.setLand) R.setLand(l); },
+    setSeason: function (S, ms) {
+      if (!theme.live) return;
+      season = S;
+      if (R && R.setSeason) R.setSeason(S, ms || 0);
+      dirtyAll = true;
+      schedule();
+    },
+    season: function () { return season; },
+    setWeather: function (w, ms) { weather = w || null; if (R && R.setWeather) R.setWeather(weather, ms); },
+    groundAt: function (px, py) { return R && R.groundAt ? R.groundAt(px, py) : null; },
     labels: function (list) {
       labelList = list || [];
       if (labelsMod) labelsMod.set(allLabels());
@@ -5656,6 +7260,7 @@ K.define("labels", function (K) {
       ".kmap-lb--big{font-size:1rem;}",
       ".kmap-lb svg{width:0.5rem;height:0.5rem;margin-right:0.25rem;vertical-align:0.05em;overflow:visible}",
       ".kmap-bn{pointer-events:auto;cursor:pointer;text-shadow:none;}",
+      ".kmap-press{pointer-events:auto;cursor:pointer;}",
     ].join("");
     document.head.appendChild(K.el("style", { id: STYLE_ID, text: css }));
   }
@@ -5738,7 +7343,7 @@ K.define("labels", function (K) {
     e.innerHTML = bnHtml(b);
   }
 
-  var DX0 = [0], DX = [0, -0.25, 0.25, -0.42, 0.42];   // 배너 옆으로 비키기(폭 비율)
+  var DX0 = [0], DX = [0, -0.25, 0.25, -0.42, 0.42], DXS = [-0.12, 0.12, -0.34, 0.34];   // 배너 옆으로 비키기(폭 비율)
   function create(root, o) {
     injectStyle();
     var layer = K.el("div", { class: "kmap-labels", aria: { hidden: "true" } });
@@ -5758,7 +7363,7 @@ K.define("labels", function (K) {
 
     var pressed = null;
     function onDown(e) {
-      var t = e.target, b = t && t.closest ? t.closest(".kmap-bn") : null;
+      var t = e.target, b = t && t.closest ? t.closest(".kmap-bn, .kmap-press") : null;
       pressed = b && b._unit != null ? { u: b._unit, t: K.now() } : null;
     }
     root.addEventListener("pointerdown", onDown, true);
@@ -5813,18 +7418,21 @@ K.define("labels", function (K) {
             it = { d: d, el: eb, w: 0, h: 0, sig: null, banner: true };
           }
           buildBanner(it);
-        } else if (it && !it.banner && it.d.text === d.text && it.d.kind === d.kind && it.d.seal === d.seal) {
+        } else if (it && !it.banner && it.d.text === d.text && it.d.kind === d.kind && it.d.seal === d.seal && it.d.html === d.html && it.d.cls === d.cls) {
           it.d = d;
+          it.el._unit = d.press;
           delete old[d.id];
         } else {
           if (it) {
             delete old[d.id];
             layer.removeChild(it.el);
           }
-          var cls = "kmap-lb kmap-lb--" + (d.kind || "unit") + (d.cls ? " " + d.cls : "");
+          var cls = "kmap-lb kmap-lb--" + (d.kind || "unit") + (d.cls ? " " + d.cls : "") + (d.press != null ? " kmap-press" : "");
           var e = K.el("div", { class: cls });
-          if (d.seal) e.innerHTML = sealSvg(d.seal, d.sealColor, theme.label.halo) + K.esc(d.text);
+          if (d.html != null) e.innerHTML = d.html;   // 앱이 만든 그림 이름표(앱2 부대 깃발) — 앱이 글자를 K.esc 한 HTML
+          else if (d.seal) e.innerHTML = sealSvg(d.seal, d.sealColor, theme.label.halo) + K.esc(d.text);
           else e.textContent = d.text;
+          e._unit = d.press;
           layer.appendChild(e);
           it = { d: d, el: e, w: 0, h: 0 };
         }
@@ -5869,6 +7477,23 @@ K.define("labels", function (K) {
       var X1 = W - (ins ? ins.right || 0 : 0), Y1 = H - (ins ? ins.bottom || 0 : 0);
       var blk = o.blockers ? o.blockers() : null;
       if (blk && !blk.length) blk = null;
+      var seats = null;
+      for (var si = 0; si < items.length; si++) {
+        var sd = items[si].d;
+        if (!items[si].banner || sd.avoidSeats == null || sd.unitId == null) continue;
+        var sw = o.resolve({ unitId: sd.unitId, y: 0.001 });
+        if (!sw) continue;
+        var sp = o.project(sw);
+        if (!isFinite(sp.x) || !isFinite(sp.y)) continue;
+        (seats = seats || []).push({ u: sd.unitId, x: sp.x, y: sp.y });
+      }
+      function coversSeat(r, own) {
+        for (var b = 0; b < seats.length; b++) {
+          var q = seats[b];
+          if (q.u !== own && q.x > r.x0 - 1 && q.x < r.x1 + 1 && q.y > r.y0 - 1 && q.y < r.y1 + 1) return true;
+        }
+        return false;
+      }
       function blocked(r) {
         for (var b = 0; b < blk.length; b++) {
           var q = blk[b];
@@ -5929,6 +7554,9 @@ K.define("labels", function (K) {
         }
         var pd = it.pad || 0;
         var tries = it.banner || d.nudge ? DX : DX0;   // d.nudge(앱1 발걸음 표 묶음): 배너처럼 옆으로 조금 비켜 봄 — 쓰지 않으면 전과 같음
+        var avT = d.avoidSeats != null && typeof d.avoidSeats === "object" ? d.avoidSeats[curBand] : d.avoidSeats;   // 단계별 값({0:…,1:…,2:…})도 됨
+        var avoid = !!(seats && it.banner && avT != null && avT !== false);
+        if (avoid) tries = tries.concat(DXS, tries);   // 앞 = 중심 점 피하기(더 넓게 비킴) · 뒤 = 못 피하면 예전 규칙
         for (var t = 0; t < tries.length; t++) {
           var x = x0 + tries[t] * it.w;
           if (it.banner && (x < X0 || x + it.w > X1)) continue;
@@ -5939,6 +7567,9 @@ K.define("labels", function (K) {
             if (kx + kw[q][0].w + 2 > r.x1) r.x1 = kx + kw[q][0].w + 2;
           }
           if (blk && it.banner && blocked(r)) continue;
+          if (avoid && t < tries.length - DX.length) {
+            if (coversSeat({ x0: x, y0: top, x1: x + it.w, y1: y + it.h }, d.unitId)) continue;
+          } else if (avoid && (d.priority || 0) < +avT) return false;
           var hit = false;
           if (!free) {
             for (var j = 0; j < placed.length; j++) {
@@ -6046,6 +7677,42 @@ K.define("labels", function (K) {
 K.define("camera", function (K) {
   "use strict";
   var TILT_MIN = 25, TILT_MAX = 65, TILT_DEF = 50, YAW_MAX = 30;
+  var tether = null;          // {x, z, full}
+  var nav = { on: false, ctls: [], hooked: false };
+  var NAV_DIR = {
+    KeyW: [0, -1], ArrowUp: [0, -1], KeyS: [0, 1], ArrowDown: [0, 1],
+    KeyA: [-1, 0], ArrowLeft: [-1, 0], KeyD: [1, 0], ArrowRight: [1, 0],
+  };
+  var NAV_ROT = { KeyQ: -1, KeyR: 1 };
+  function navCode(e) {
+    var c = e.code || "";
+    if (NAV_DIR[c] || NAV_ROT[c]) return c;
+    var k = (e.key || "").toLowerCase();
+    var map = { w: "KeyW", a: "KeyA", s: "KeyS", d: "KeyD", q: "KeyQ", r: "KeyR", arrowup: "ArrowUp", arrowdown: "ArrowDown", arrowleft: "ArrowLeft", arrowright: "ArrowRight" };
+    return map[k] || null;
+  }
+  function navZoomDir(e) {
+    var c = e.code || "", k = e.key || "";
+    if (c === "Equal" || c === "NumpadAdd" || k === "+" || k === "=") return 1;
+    if (c === "Minus" || c === "NumpadSubtract" || k === "-" || k === "_") return -1;
+    return 0;
+  }
+  function hookNav() {
+    if (nav.hooked || typeof document === "undefined") return;
+    nav.hooked = true;
+    document.addEventListener("keyup", function (e) {
+      var c = navCode(e);
+      nav.ctls.forEach(function (n) { if (c) n.release(c); if (e.key === "Shift") n.shift = false; });
+    }, true);
+    window.addEventListener("blur", function () { nav.ctls.forEach(function (n) { n.releaseAll(); }); });
+  }
+  function activeCtl() {
+    for (var i = nav.ctls.length - 1; i >= 0; i--) {
+      var n = nav.ctls[i];
+      if (n.el.isConnected && n.el.getClientRects().length) return n;
+    }
+    return null;
+  }
 
   function ease(t) {
     return t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
@@ -6056,6 +7723,16 @@ K.define("camera", function (K) {
     var v = { x: (b.x0 + b.x1) / 2, z: (b.z0 + b.z1) / 2, zoom: 0, tilt: TILT_DEF, yaw: 0 };
     var anim = null;
     function clampV(o) {
+      o.zoom = K.clamp(o.zoom, tether ? tether.min || 0 : 0, 1);
+      if (tether) {
+        var t = K.clamp((o.zoom - (tether.min || 0)) / Math.max(0.01, (tether.full || 0.3) - (tether.min || 0)), 0, 1);
+        var tx = K.clamp(tether.x, b.x0, b.x1), tz = K.clamp(tether.z, b.z0, b.z1);
+        o.x = K.clamp(o.x, K.lerp(tx, b.x0, t), K.lerp(tx, b.x1, t));
+        o.z = K.clamp(o.z, K.lerp(tz, b.z0, t), K.lerp(tz, b.z1, t));
+        var ym = YAW_MAX * t;
+        o.yaw = K.clamp(o.yaw, -ym, ym);
+        if (tether.tilt != null) o.tilt = K.clamp(o.tilt, K.lerp(tether.tilt, TILT_MIN, t), K.lerp(tether.tilt, TILT_MAX, t));
+      }
       o.x = K.clamp(o.x, b.x0, b.x1);
       o.z = K.clamp(o.z, b.z0, b.z1);
       o.zoom = K.clamp(o.zoom, 0, 1);
@@ -6142,12 +7819,24 @@ K.define("camera", function (K) {
   }
 
   function attach(el, h) {
+    function zoomAt(f, px, py) {
+      h.zoomAt(f, px, py);
+      if (tether && h.rotate) h.rotate(0, 0);
+    }
     var pts = new Map();
     var start = null; // 탭 판정
     var mode = null; // "pan" | "rot" | "two"
     var last = null;
     var two = null;
-    var TAP_PX = 8, TAP_MS = 600;
+    var TAP_PX = 8, TAP_MS = 600, HOLD_MS = 500;
+    var hold = 0; // 길게 누르기 타이머(손가락)
+    function altOK() {
+      return !!h.alt && (!h.altActive || h.altActive());
+    }
+    function stopHold() {
+      if (hold) clearTimeout(hold);
+      hold = 0;
+    }
 
     function pos(e) {
       var r = el.getBoundingClientRect();
@@ -6161,10 +7850,21 @@ K.define("camera", function (K) {
       var p = pos(e);
       pts.set(e.pointerId, p);
       if (pts.size === 1) {
-        start = { x: p.x, y: p.y, t: K.now(), moved: false };
+        start = { x: p.x, y: p.y, t: K.now(), moved: false, right: e.pointerType === "mouse" && e.button === 2 };
         mode = e.pointerType === "mouse" && (e.button === 2 || e.ctrlKey || e.shiftKey) ? "rot" : "pan";
         last = p;
+        stopHold();
+        if (altOK() && e.pointerType !== "mouse") {
+          var s0 = start;
+          hold = setTimeout(function () {
+            hold = 0;
+            if (start !== s0 || s0.moved || pts.size !== 1) return;
+            s0.done = true; // 손을 떼도 tap 은 나가지 않음
+            h.alt(s0.x, s0.y, { touch: true });
+          }, HOLD_MS);
+        }
       } else if (pts.size === 2) {
+        stopHold();
         start = null;
         mode = "two";
         two = twoState();
@@ -6191,7 +7891,10 @@ K.define("camera", function (K) {
         return;
       }
       pts.set(e.pointerId, p);
-      if (start && Math.hypot(p.x - start.x, p.y - start.y) > TAP_PX) start.moved = true;
+      if (start && Math.hypot(p.x - start.x, p.y - start.y) > TAP_PX) {
+        start.moved = true;
+        stopHold();
+      }
       if (mode === "pan" && pts.size === 1) {
         if (start && !start.moved) return;
         groundPan(last, p);
@@ -6201,7 +7904,7 @@ K.define("camera", function (K) {
         last = p;
       } else if (mode === "two" && pts.size === 2) {
         var s = twoState();
-        if (two.d > 0 && s.d > 0) h.zoomAt(s.d / two.d, s.mx, s.my);
+        if (two.d > 0 && s.d > 0) zoomAt(s.d / two.d, s.mx, s.my);
         var da = ((s.ang - two.ang) * 180) / Math.PI;
         if (da > 180) da -= 360;
         if (da < -180) da += 360;
@@ -6218,8 +7921,11 @@ K.define("camera", function (K) {
       try {
         el.releasePointerCapture(e.pointerId);
       } catch (x) {}
+      stopHold();
       if (pts.size === 0) {
-        if (start && !start.moved && K.now() - start.t < TAP_MS && mode !== "rot" && e.type === "pointerup") h.tap(p.x, p.y);
+        var quick = start && !start.moved && !start.done && K.now() - start.t < TAP_MS && e.type === "pointerup";
+        if (quick && start.right && altOK()) h.alt(p.x, p.y, { touch: false });
+        else if (quick && mode !== "rot") h.tap(p.x, p.y);
         start = null;
         mode = null;
       } else if (pts.size === 1) {
@@ -6232,15 +7938,79 @@ K.define("camera", function (K) {
       e.preventDefault();
       var p = pos(e);
       var dy = e.deltaY * (e.deltaMode === 1 ? 16 : 1);
-      h.zoomAt(Math.exp(-dy * 0.0015), p.x, p.y);
+      zoomAt(Math.exp(-dy * 0.0015), p.x, p.y);
     }
     function ctx(e) {
       e.preventDefault();
     }
+    var ctl = {
+      el: el, held: {}, raf: 0, last: 0, shift: false,
+      handle: function (e) {
+        if (!nav.on || e.altKey || e.ctrlKey || e.metaKey) return false;
+        var z = navZoomDir(e);
+        if (z) {
+          var r0 = el.getBoundingClientRect();
+          zoomAt(z > 0 ? 1.3 : 1 / 1.3, r0.width / 2, r0.height / 2);
+          e.preventDefault();
+          return true;
+        }
+        var c = navCode(e);
+        if (!c) return false;
+        e.preventDefault();
+        ctl.shift = !!e.shiftKey;
+        if (!ctl.held[c]) {
+          ctl.held[c] = true;
+          if (!ctl.raf) { ctl.last = K.now(); ctl.raf = requestAnimationFrame(ctl.step); }
+        }
+        return true;
+      },
+      release: function (c) { if (ctl.held[c]) { ctl.apply(); delete ctl.held[c]; } },
+      releaseAll: function () { ctl.held = {}; ctl.shift = false; },
+      step: function () {
+        ctl.raf = 0;
+        if (!ctl.apply()) return;
+        ctl.raf = requestAnimationFrame(ctl.step);
+      },
+      apply: function () {
+        var keys = Object.keys(ctl.held);
+        if (!keys.length || !el.isConnected) return false;
+        var now = K.now(), dt = Math.min(0.15, Math.max(0, (now - ctl.last) / 1000));   // 느린 기기(4fps)에서도 벽시계만큼
+        ctl.last = now;
+        var r0 = el.getBoundingClientRect();
+        var vx = 0, vy = 0, rot = 0;
+        keys.forEach(function (c) {
+          if (NAV_DIR[c]) { vx += NAV_DIR[c][0]; vy += NAV_DIR[c][1]; }
+          if (NAV_ROT[c]) rot += NAV_ROT[c];
+        });
+        if (vx || vy) {
+          var len = Math.hypot(vx, vy) || 1;
+          var sp = 0.55 * Math.max(r0.width, r0.height) * (ctl.shift ? 2 : 1) * dt;   // 초당 화면 긴 변의 55%
+          var cx = r0.width / 2, cy = r0.height / 2;
+          groundPan({ x: cx, y: cy }, { x: cx - (vx / len) * sp, y: cy - (vy / len) * sp });
+        }
+        if (rot) h.rotate(rot * 60 * dt, 0);
+        return true;
+      },
+    };
+    nav.ctls.push(ctl);
+    function dbl(e) {
+      if (!nav.on || e.pointerType === "touch") return;
+      var p = pos(e), T = K.reducedMotion() ? 0 : 260, t0 = K.now(), done = 0, TOTAL = Math.log(2.4);
+      function zstep() {
+        var t = T ? K.clamp((K.now() - t0) / T, 0, 1) : 1;
+        var want = TOTAL * ease(t);
+        if (want > done) { zoomAt(Math.exp(want - done), p.x, p.y); done = want; }
+        if (t < 1) requestAnimationFrame(zstep);
+      }
+      zstep();
+      e.preventDefault();
+    }
     function key(e) {
+      if (ctl.handle(e)) return;
       if (h.key) h.key(e);
     }
     function leave() {
+      if (!pts.size) stopHold();
       if (h.hover) h.hover(-1, -1);
     }
     el.addEventListener("pointerdown", down);
@@ -6251,7 +8021,13 @@ K.define("camera", function (K) {
     el.addEventListener("wheel", wheel, { passive: false });
     el.addEventListener("contextmenu", ctx);
     el.addEventListener("keydown", key);
+    el.addEventListener("dblclick", dbl);
     return function () {
+      stopHold();
+      ctl.releaseAll();
+      var ci = nav.ctls.indexOf(ctl);
+      if (ci >= 0) nav.ctls.splice(ci, 1);
+      el.removeEventListener("dblclick", dbl);
       el.removeEventListener("pointerdown", down);
       el.removeEventListener("pointermove", move);
       el.removeEventListener("pointerup", up);
@@ -6267,7 +8043,14 @@ K.define("camera", function (K) {
     return Math.log(factor) / Math.log(maxD / minD);
   }
 
-  return { createRig: createRig, attach: attach, zoomDelta: zoomDelta, TILT_DEF: TILT_DEF };
+  return {
+    createRig: createRig, attach: attach, zoomDelta: zoomDelta, TILT_DEF: TILT_DEF,
+    setNav: function (on) { nav.on = !!on; if (on) hookNav(); else nav.ctls.forEach(function (n) { n.releaseAll(); }); },
+    navOn: function () { return nav.on; },
+    navKey: function (e) { var n = nav.on ? activeCtl() : null; return n ? n.handle(e) : false; },
+    navHeld: function () { var n = activeCtl(); return n ? Object.keys(n.held) : []; },
+    setTether: function (t) { tether = t && typeof t.x === "number" ? { x: t.x, z: t.z, full: t.full || 0.3, min: t.min || 0, tilt: typeof t.tilt === "number" ? t.tilt : null } : null; },
+  };
 });
 
 
@@ -7454,7 +9237,7 @@ K.define("audio", (K) => {
   const AC = typeof window !== "undefined" ? window.AudioContext || window.webkitAudioContext : null;
 
   let ctx = null, master = null;
-  let quiet = false, volume = 0.7, theme = "app1";
+  let quiet = false, volume = 0.7, theme = "app1", backend = null;
   try { if (K.has("store")) quiet = !!K.require("store").get("audio.quiet", false); } catch (e) {   }
 
   const noiseCache = new WeakMap();
@@ -7588,6 +9371,7 @@ K.define("audio", (K) => {
 
   function play(name) {
     if (quiet || !SOUNDS[name] || !ctx || ctx.state !== "running") { if (ctx && ctx.state === "suspended" && !quiet) ctx.resume().catch(() => {}); return false; }
+    if (backend && backend(name)) return true;
     try { voice(ctx, master, name, ctx.currentTime + 0.005, theme); return true; } catch (e) { return false; }
   }
   function setQuiet(q) {
@@ -7621,6 +9405,7 @@ K.define("audio", (K) => {
   return {
     names: NAMES, label: LABEL, play, unlock, supported: () => !!AC,
     setQuiet, isQuiet: () => quiet, quietToggle,
+    context: () => ctx, setBackend: (f) => { backend = f || null; },
     setTheme: (t) => { theme = t === "app2" ? "app2" : "app1"; },
     setVolume: (v) => { volume = Math.max(0, Math.min(1, v)); if (master) master.gain.value = volume * 0.6; },
     state: () => (ctx ? ctx.state : "idle"), render
@@ -8662,6 +10447,8 @@ K.define("a1explore", function (K) {
       el("p", { class: "a1-dayend__p k-ui", text: "지금까지 모은 도장: 모두 " + C.A.count(S) + "곳(출발 고을 포함)" }));
     band.hidden = false;
     C.audio.play("turn");
+    if (C.syncSeason) C.syncSeason(1300);
+    if (S.day <= 5) { var se = C.seasonOfDay(S.day); setTimeout(function () { if (C.screen === "map" && C.S === S) C.note(se.msg, { sub: se.sub, ms: 8000 }); }, 1500); }
     C.ui.live(sum.day + "일째를 마쳤어요. 발걸음이 다시 채워졌어요.");
     var t = setTimeout(hide, 1200);
     function hide() { clearTimeout(t); band.hidden = true; band.removeEventListener("click", hide); dayBusy = false; }
@@ -9131,6 +10918,7 @@ K.define("a1layers", function (K) {
   function setLayer(name, season) {
     C.layer = name || null;
     C.season = name === "climate" ? (arguments.length > 1 ? season || null : C.season || null) : null;
+    if (C.syncSeason) C.syncSeason(0);
     C.MV.setLayer(C.layer, C.layer ? payload(C.layer, C.season) : null);
     var X = K.require("a1explore");
     X.applyFog();
@@ -9199,6 +10987,7 @@ K.define("a1layers", function (K) {
     }
     ensureBand();
     if (name !== undefined) setLayer(name);
+    var wasOpen = bandState.open;
     bandState.open = true;
     bandState.collapsed = false;
     renderBand();
@@ -9207,6 +10996,7 @@ K.define("a1layers", function (K) {
     var X = K.require("a1explore");
     X.closeSheet();
     if (window.innerWidth >= 900) setTimeout(function () { shiftForPanel(band.offsetWidth); }, 30);
+    else if (!wasOpen) setTimeout(function () { liftForPanel(); }, 30);
     X.syncToast();
     K.bus.emit("a1:band", true);
   }
@@ -9230,6 +11020,15 @@ K.define("a1layers", function (K) {
     C.MV.setView({ x: v.x - (px / 2) / ppw }, ms === undefined ? 300 : ms);
   }
   C.shiftForPanel = shiftForPanel;
+  function liftForPanel(ms) {
+    var R = C.MV.renderer && C.MV.renderer();
+    if (!R || !band || band.hidden || window.innerWidth >= 900) return;
+    var map = document.querySelector(".a1-map").getBoundingClientRect(), hid = map.bottom - band.getBoundingClientRect().top;
+    if (!(hid > 80)) return;
+    var v = C.MV.getView(), a = R.project({ x: v.x, y: 0.5, z: v.z }), b = R.project({ x: v.x, y: 0.5, z: v.z + 10 }), ppw = (b.y - a.y) / 10;
+    if (ppw > 0.01) C.MV.setView({ z: v.z + (Math.min(hid, map.height * 0.6) / 2) / ppw }, ms === undefined ? 300 : ms);
+  }
+  C.liftForPanel = liftForPanel;
   K.bus.on("a1:layer", function () { if (bandState.open) renderBand(); });
 
   return {
@@ -10158,12 +11957,130 @@ K.define("a1music", function (K) {
 });
 
 
+/* ==== app2/js/ui/seasonview.js ==== */
+K.define("a2seasonview", function (K) {
+  "use strict";
+  var C = null, AM = null, cache = {}, cur = null, wkey = null, ovr = null, forced = null, inited = false;
+  var IDS = ["spring", "summer", "autumn", "winter"];
+  function c01(v) { return v < 0 ? 0 : v > 1 ? 1 : v; }
+  function ss(a, b, x) { x = c01((x - a) / (b - a)); return x * x * (3 - 2 * x); }
+
+  var LOOK = {
+    spring: { sun: [1, 0.945, 0.84], sunK: 1.02, sky: [0.93, 0.96, 1], ground: [0.56, 0.60, 0.48], hemiK: 0.62, shal: [0.40, 0.76, 0.71], mid: [0.17, 0.55, 0.62], deep: [0.10, 0.29, 0.41], refl: [0.80, 0.89, 0.93], wind: 0.12, shade: 0.9 },
+    summer: { sun: [1, 0.95, 0.82], sunK: 1.10, sky: [0.88, 0.95, 1], ground: [0.45, 0.62, 0.46], hemiK: 0.58, shal: [0.34, 0.70, 0.66], mid: [0.13, 0.49, 0.56], deep: [0.075, 0.265, 0.41], refl: [0.70, 0.87, 0.96], wind: 0.16, shade: 1.15 },
+    autumn: { sun: [1, 0.88, 0.68], sunK: 1.08, sky: [0.95, 0.94, 0.96], ground: [0.60, 0.52, 0.38], hemiK: 0.56, shal: [0.30, 0.65, 0.66], mid: [0.14, 0.42, 0.52], deep: [0.075, 0.225, 0.365], refl: [0.86, 0.84, 0.82], wind: 0.24, shade: 0.75 },
+    winter: { sun: [0.98, 0.93, 0.88], sunK: 0.90, sky: [0.91, 0.94, 0.99], ground: [0.60, 0.61, 0.62], hemiK: 0.64, shal: [0.36, 0.60, 0.64], mid: [0.17, 0.40, 0.52], deep: [0.10, 0.225, 0.33], refl: [0.80, 0.86, 0.93], wind: 0.5, shade: 0.8 }
+  };
+
+  function snowBase(c) {
+    if (c.snowy) return c.climateZone === "영동" || c.name === "울릉군" || c.name === "평창군" ? 1 : 0.84;
+    return { "중부내륙": 0.46, "남부내륙": 0.28, "서해안": 0.26, "영남내륙": 0.10, "영동": 0.9 }[c.climateZone] || 0;
+  }
+  function data(id) {
+    if (cache[id]) return cache[id];
+    var map = C.map, N = map.n, CL = map.cells, HM = K.require("hexmath");
+    var a = new Float32Array(N * 4), b = new Float32Array(N * 4), order = new Float32Array(N), base = new Float32Array(N * 3), farm = new Float32Array(N), snow = new Float32Array(N);
+    var si = IDS.indexOf(id), i;
+    for (i = 0; i < N; i++) {
+      var t = CL.terrain[i], u = CL.unit[i], w = HM.cellToWorld(CL.col[i], CL.row[i], 1), lat = HM.worldToLonLat(w.x, w.z, map.meta, 1).lat;
+      var n = c01((lat - 33.9) / (38.4 - 33.9)), e = CL.elev[i], eN = c01(e / 150), city = u >= 0 ? C.D.cities[u] : null;
+      if (!city) { order[i] = 0.5; continue; }
+      var z = city.climateZone, jeju = z === "제주", warm = jeju || z === "남해안", plain = (city.landform || []).indexOf("평야") >= 0 || (city.industry || []).indexOf("곡창") >= 0;
+      var sn = 0, au = 0, bl = 0, wet = 0, lush = 0, ripe = 0, ice = 0;
+      if (si === 0) {
+        bl = c01(1.06 - n * 1.05) * (t === 5 ? 0.25 : t === 4 ? 0.8 : 1);
+        lush = c01(0.70 - n * 0.36 - eN * 0.22);
+        wet = t === 2 ? (plain ? 0.42 : 0.22) * (1 - n * 0.5) : 0;
+        sn = t === 5 && (z === "영동" || lat > 37.3) ? 0.30 + 0.45 * ss(115, 170, e) : 0;
+      } else if (si === 1) {
+        lush = 1 - eN * 0.10; wet = t === 2 ? (plain ? 0.62 : 0.34) : 0;
+      } else if (si === 2) {
+        au = (t === 5 ? 1 : t === 4 ? 0.80 : t === 3 ? 0.52 : 0.32) + (n - 0.45) * 0.34; if (warm && t < 4) au *= 0.5; if (jeju) au *= 0.7; au = c01(au);
+        ripe = t === 2 ? (plain ? 1 : 0.82) : t === 3 ? 0.12 : 0; if (jeju) ripe *= 0.35;
+        lush = 0.52 + (jeju ? 0.2 : 0);
+      } else {
+        var bs = snowBase(city);
+        if (jeju) sn = ss(78, 132, e);
+        else if (warm) sn = t === 5 ? 0.35 + 0.5 * ss(110, 165, e) : t === 4 ? 0.12 : 0;
+        else sn = bs + (t === 5 ? 0.50 : t === 4 ? 0.22 : t === 3 ? 0.06 : 0) + (z === "중부내륙" ? (n - 0.62) * 0.34 : 0);
+        sn = c01(sn);
+        lush = jeju ? 0.78 - 0.4 * eN : warm ? 0.44 - 0.2 * eN : c01(0.22 - n * 0.14);
+        ice = z === "중부내륙" ? 0.95 : z === "남부내륙" ? 0.35 : z === "영남내륙" ? 0.18 : 0;
+        au = 0;
+      }
+      farm[i] = t !== 2 ? 0 : jeju ? 0.5 : (city.industry || []).indexOf("곡창") >= 0 ? 1 : (city.landform || []).indexOf("평야") >= 0 ? ((city.popClass || 1) >= 5 ? 0.34 : 0.86) : (city.popClass || 1) >= 5 ? 0.12 : 0.34;
+      ripe *= 0.35 + 0.65 * farm[i]; wet *= farm[i];
+      snow[i] = sn;
+      a[i * 4 + 1] = au; a[i * 4 + 2] = bl; a[i * 4 + 3] = wet;
+      b[i * 4] = lush; b[i * 4 + 1] = ripe; b[i * 4 + 2] = jeju ? 1 : 0; b[i * 4 + 3] = ice;
+      var hi = 1 - eN, rnd = Math.abs(Math.sin(i * 12.9898) * 43758.5453) % 1;
+      order[i] = c01((si === 2 ? hi * 0.72 + (1 - n) * 0.28 : si === 3 ? hi * 0.5 + (1 - n) * 0.5 : n * 0.72 + eN * 0.28) * 0.9 + rnd * 0.1);
+    }
+    for (i = 0; i < N; i++) {
+      if (CL.unit[i] < 0) continue;
+      var s = snow[i] * 2, m = 2;
+      map.cellNeighbors(i).forEach(function (q) { if (q >= 0 && CL.unit[q] >= 0) { s += snow[q] * 0.5; m += 0.5; } });
+      a[i * 4] = snow[i] === 0 ? 0 : s / m;
+      var col = AM.landColor(CL.terrain[i], [a[i * 4], a[i * 4 + 1], a[i * 4 + 2], a[i * 4 + 3]], [b[i * 4], b[i * 4 + 1], b[i * 4 + 2], b[i * 4 + 3]]);
+      base[i * 3] = col[0]; base[i * 3 + 1] = col[1]; base[i * 3 + 2] = col[2];
+    }
+    function lin(c) { return AM.grade(c.map(function (v) { return Math.pow(v, 2.2); })); }
+    var L = LOOK[id];
+    return (cache[id] = { id: id, a: a, b: b, order: order, farm: farm, base: base, sea: [lin(L.deep), lin(L.mid)], look: L });
+  }
+  function seasonOf(st) { return st ? C.E.rules.SEASONS[(Math.max(1, st.turn) - 1) % 4] : "spring"; }
+
+  var KIND = { ev_monsoon: "rain", ev_typhoon: "typhoon", ev_heavy_snow: "snow", ev_wildfire: "fire", ev_drought: "drought", ev_yellow_dust: "dust", ev_red_tide: "redtide", ev_migratory_birds: "birds" };
+  function weatherOf(st) {
+    var ev = st && st.event, k = ev && KIND[ev.id];
+    if (!k) return null;
+    var units = [];
+    try { units = C.E.eventArea(st, ev.id) || []; } catch (e) {}
+    if (!units.length && k === "dust") units = C.D.cities.map(function (c, i) { return i; });
+    return units.length ? { kind: k, units: units, turn: ev.turn || st.turn } : null;
+  }
+  function speedMs() { return C.settings && C.settings.speed === "fast" ? 550 : 1300; }
+  function sync(ms) {
+    if (!C || !C.MV || !C.MV.setSeason) return;
+    var st = C.st, id = forced || seasonOf(st);
+    if (id !== cur) {
+      var first = cur === null;
+      cur = id;
+      C.MV.setSeason(data(id), first ? 0 : ms == null ? speedMs() : ms);
+      K.bus.emit("a2:season", id);   // 미니맵이 다시 그림
+    }
+    var w = ovr || (forced ? null : weatherOf(st)), k = w ? w.kind + "|" + (w.turn || 0) + "|" + w.units.join(",") : null;
+    if (k !== wkey) { wkey = k; C.MV.setWeather(w, ms); }
+  }
+  function at(ci, id) {
+    var D = data(id || cur || "spring"), cs = C.map.unitCells[ci], o = { snow: 0, autumn: 0, bloom: 0, ripe: 0, lush: 0, ice: 0 };
+    for (var k = 0; k < cs.length; k++) { var q = cs[k] * 4; o.snow += D.a[q]; o.autumn += D.a[q + 1]; o.bloom += D.a[q + 2]; o.lush += D.b[q]; o.ripe += D.b[q + 1]; o.ice += D.b[q + 3]; }
+    for (var n in o) o[n] = Math.round(o[n] / Math.max(1, cs.length) * 100) / 100;
+    return o;
+  }
+  function init(ctx) {
+    if (inited) return;
+    inited = true;
+    C = ctx; AM = K.require("ambient");
+    var rv = [];
+    try { rv = JSON.parse(document.getElementById("d-rivers").textContent).rivers || []; } catch (e) {}
+    C.MV.setLand({ rivers: rv.filter(function (r) { return r.pts && r.pts.length > 1; }), tidal: C.D.cities.map(function (c) { return c.sea === "서해" || (c.landform || []).indexOf("갯벌") >= 0 ? 1 : 0; }) });
+    sync(0);
+    K.bus.on("a2:state", function () { sync(); });
+    K.bus.on("fx:clear", function () { wkey = null; C.MV.setWeather(null, 0); });
+  }
+  return { init: init, sync: sync, data: data, at: at, season: function () { return cur; },
+    override: function (w) { ovr = w || null; wkey = "?"; sync(); },
+    show: function (id, ms) { forced = id || null; sync(ms); } };
+});
+
+
 /* ==== app1/js/a1_main.js ==== */
 K.define("a1ctx", function (K) {
   "use strict";
   var C = {
     S: null, D: null, map: null, MV: null, A: null, ui: null, audio: null, text: {}, img: {}, rivers: null,
-    settings: { text: 1, lite: false, mode2d: false, buttons: false, tutDone: false, benchAsked: false, music: false },
+    settings: { text: 1, lite: false, mode2d: false, buttons: false, tutDone: false, bench2: false, music: false },
     book: { towns: {}, seals: {}, goods: {}, cards: {}, missions: {}, sealBest: {}, best: {} },
     screen: "boot", sel: null, layer: null, season: null, teacher: false, saveWarned: false,
   };
@@ -10289,6 +12206,7 @@ K.define("a1main", function (K) {
       setTimeout(function () { C.note(C.t("W21.webgl_fail", "3D 지도를 켜지 못해 평면 지도로 보여 드려요."), { kind: "warn", ms: 6000 }); }, 800);
     }
     K.require("a1layers").registerGlyphs();
+    K.require("a2seasonview").init(C);   // 땅에 계절·강·갯벌을 입힘
     lv.setProgress(0.8);
 
     buildChrome(root);
@@ -10303,6 +12221,22 @@ K.define("a1main", function (K) {
 
   function applyTextScale() { if (C.teacher) C.ui.setTextScale(Math.max(1.25, C.settings.text || 1), 1.1); else C.ui.setTextScale(C.settings.text || 1); }
   C.applyTextScale = applyTextScale;
+
+  var SEASONS = [
+    { id: "spring", name: "봄", msg: "봄이 왔어요.", sub: "꽃은 제주와 남해안에서 먼저 피고, 점점 북쪽으로 올라와요." },
+    { id: "summer", name: "여름", msg: "여름이 왔어요.", sub: "숲이 짙어지고, 평야의 논에는 물이 가득해요." },
+    { id: "autumn", name: "가을", msg: "가을이 왔어요.", sub: "단풍은 북쪽과 높은 산에서 먼저 들고, 점점 남쪽으로 내려와요." },
+    { id: "winter", name: "겨울", msg: "겨울이 왔어요.", sub: "눈은 영동 지방과 울릉도, 호남 서해안에 많이 내려요. 지도에서 하얀 곳을 찾아보세요." },
+  ];
+  function seasonOfDay(day) { return SEASONS[(Math.max(1, day || 1) - 1) % 4]; }
+  C.seasonOfDay = seasonOfDay;
+  function syncSeason(ms) {
+    if (!C.MV || !C.MV.setSeason) return;
+    var id = C.layer || C.teacher ? "summer" : C.S && C.screen === "map" ? seasonOfDay(C.S.day).id : "spring";
+    K.require("a2seasonview").show(id, ms);
+  }
+  C.syncSeason = syncSeason;
+  K.bus.on("a1:screen", function () { syncSeason(0); });
 
   function setScreen(name) {
     C.screen = name;
@@ -10369,7 +12303,10 @@ K.define("a1main", function (K) {
   }
   function toggleAll() {
     if (C.MV.getView().zoom < 0.18) goHome();
-    else C.MV.setCameraPreset("all");
+    else {
+      var pr = C.MV.setCameraPreset("all");
+      if (pr && pr.then && C.liftForPanel && K.require("a1layers").isOpen()) pr.then(function () { C.liftForPanel(); });
+    }
   }
   function goHome() {
     var u = C.sel != null ? C.sel : C.S ? C.S.order[C.S.order.length - 1] : null;
@@ -10381,7 +12318,7 @@ K.define("a1main", function (K) {
   function refreshHud() {
     var S = C.S, A = C.A;
     if (!S || !hud.day) return;
-    hud.day.querySelector(".a1-hud__v").textContent = S.day + "일째";
+    hud.day.querySelector(".a1-hud__v").textContent = S.day + "일째 · " + seasonOfDay(S.day).name;
     var max = A.stepsMax(S), left = A.stepsLeft(S);
     hud.steps.querySelector(".a1-hud__v").textContent = left + "/" + max;
     hud.steps.setAttribute("aria-label", "발걸음 " + left + " / " + max + " — 눌러서 설명 보기");
@@ -10568,14 +12505,14 @@ K.define("a1main", function (K) {
   C.enterMap = enterMap;
 
   function maybeBench() {
-    if (C.settings.benchAsked || C.MV.mode !== "3d" || C.settings.lite) return;
+    if (C.settings.bench2 || C.MV.mode !== "3d" || C.settings.lite) return;
     if (!C.settings.tutDone) { K.bus.once("a1:tutdone", function () { setTimeout(maybeBench, 2600); }); return; }
     setTimeout(function () {
-      if (C.screen !== "map" || C.settings.benchAsked) return;
+      if (C.screen !== "map" || C.settings.bench2) return;
       var R = C.MV.renderer();
       if (!R || !R.bench) return;
       R.bench(1500).then(function (s) {
-        C.settings.benchAsked = true;
+        C.settings.bench2 = true;
         C.settings.benchFps = s.fps;
         saveSettings();
         if (s.fps < 24) {
